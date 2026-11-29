@@ -101,6 +101,7 @@ public:
 class Messages final : public FakeUnknown<IAIMPServiceMessageDispatcher> {
 public:
     BOOL shuffle = FALSE;
+    BOOL repeat_track = FALSE;
     int end_action = 2;
     bool end_action_supported = true;
     HWND main_window = nullptr;
@@ -108,6 +109,10 @@ public:
     Messages() : FakeUnknown(IID_IAIMPServiceMessageDispatcher) {}
     HRESULT WINAPI Send(LongWord message, int operation, void* value) override {
         if (message == AIMP_MSG_PROPERTY_HWND && operation == AIMP_MPH_MAINFORM) { *static_cast<HWND*>(value) = main_window; return S_OK; }
+        if (message == AIMP_MSG_PROPERTY_REPEAT && operation == AIMP_MSG_PROPVALUE_GET) {
+            *static_cast<BOOL*>(value) = repeat_track;
+            return S_OK;
+        }
         if (message == AIMP_MSG_PROPERTY_ACTION_ON_END_OF_PLAYLIST && operation == AIMP_MSG_PROPVALUE_GET && end_action_supported) { *static_cast<int*>(value) = end_action; return S_OK; }
         if (message != AIMP_MSG_PROPERTY_SHUFFLE || operation != AIMP_MSG_PROPVALUE_GET) return E_NOTIMPL;
         *static_cast<BOOL*>(value) = shuffle; return S_OK;
@@ -1069,7 +1074,7 @@ struct PluginChecks {
         plugin.weights_.set("trace-first.flac", 10); plugin.weights_.set("trace-second.flac", 3); plugin.weights_.set("trace-third.flac", 10);
         plugin.random_.seed(260325);
         plugin.cooldown_ = cooldown;
-        plugin.finite_ = finite;
+        plugin.finite_ = false;
         const auto saved_end_action = messages.end_action;
         if (finite) messages.end_action = 1;
         QueueOutput manual;
@@ -1638,6 +1643,10 @@ struct PluginChecks {
         messages.end_action = 1;
         stop.CoreMessage(AIMP_MSG_EVENT_PROPERTY_VALUE, AIMP_MSG_PROPERTY_ACTION_ON_END_OF_PLAYLIST, nullptr, &result);
         stop.GetNext(player.current, AIMP_PLAYBACKQUEUE_FLAGS_START_FROM_ITEM, &output);
+        check(!output.item, "Play Playlist Once stops even when AIMP repeats the playlist.");
+        stop.finite_ = false;
+        stop.changed();
+        stop.GetNext(player.current, AIMP_PLAYBACKQUEUE_FLAGS_START_FROM_ITEM, &output);
         auto next_pass = occurrence_from(&output);
         check(next_pass && next_pass->pass != stop.active_pass_ && next_pass->pass->played.empty(), "AIMP repeat starts a fresh speculative pass without resetting the current one.");
         const auto repeat_random = stop.random_;
@@ -1684,25 +1693,17 @@ struct PluginChecks {
         check(!stop.active_pass_ && !stop.playing_, "A final stream end clears the finite pass even before the stopped notification.");
         stop.Finalize(); player.state = AIMP_PLAYER_STATE_PLAYING;
 
-        // Next playlist follows loaded order, skips empty/excluded lists, and wraps.
-        Track target_first(L"finite-target-A.flac"), target_second(L"finite-target-B.flac");
-        EmptyPlaylist empty, excluded, target;
-        Track only_zero(L"finite-target-zero.flac"); only_zero.owner = &excluded; excluded.items = {&only_zero};
-        target_first.owner = target_second.owner = &target; target_second.index = 1; target.items = {&target_first, &target_second};
-        manager.loaded = {&target, &playlist, &empty, &excluded};
         messages.end_action = 0;
-        Plugin move; setup(move); move.weights_.set("finite-target-zero.flac", 0.5);
+        Plugin nonstop; setup(nonstop); nonstop.finite_ = false;
         QueueOutput manual;
-        player.current = &first; move.OnSelect(&first, &manual); move.CoreMessage(AIMP_MSG_EVENT_STREAM_START, 0, nullptr, &result);
-        move.active_pass_->played = {"finite-A.flac", "finite-B.flac", "finite-C.flac"};
-        move.GetNext(&first, AIMP_PLAYBACKQUEUE_FLAGS_START_FROM_ITEM, &output);
-        auto moved = occurrence_from(&output);
-        check(moved && same_object(moved->playlist.get(), &target) && move.active_pass_ != moved->pass, "Next-playlist action skips below-minimum lists, wraps, and does not commit a speculative switch.");
-        player.current = moved->item.get(); move.OnSelect(moved->item.get(), &output); move.CoreMessage(AIMP_MSG_EVENT_STREAM_START, 0, nullptr, &result);
-        check(move.active_pass_ == moved->pass && move.active_pass_->played.size() == 1, "Actual next-playlist playback commits its new finite pass.");
-        move.GetNext(moved->item.get(), AIMP_PLAYBACKQUEUE_FLAGS_START_FROM_ITEM, &output);
-        check(output.item && !same_object(output.item.get(), moved->item.get()), "The destination playlist uses weighted selection without repeats.");
-        move.Finalize();
+        player.current = &first;
+        nonstop.GetNext(&first, AIMP_PLAYBACKQUEUE_FLAGS_START_FROM_ITEM, &output);
+        check(output.item && !occurrence_from(&output)->pass, "Native next-playlist action uses nonstop shuffle.");
+        messages.repeat_track = TRUE;
+        check(!nonstop.GetNext(&first, AIMP_PLAYBACKQUEUE_FLAGS_START_FROM_ITEM, &output) &&
+            nonstop.monitor_state().mode == L"Repeat Track", "Repeat Track delegates to AIMP.");
+        messages.repeat_track = FALSE;
+        nonstop.Finalize();
         for (const auto action : {0, 1, 2}) {
             Plugin none; setup(none); messages.end_action = action;
             none.weights_.set("finite-A.flac", 0); none.weights_.set("finite-B.flac", 0); none.weights_.set("finite-C.flac", 0);
@@ -1735,7 +1736,7 @@ struct PluginChecks {
         check(edits.active_pass_->played.size() == 2, "Previous playback does not duplicate the finite completion count.");
         edits.Finalize();
 
-        Plugin single; setup(single); messages.end_action = 1;
+        Plugin single; setup(single); single.finite_ = false; messages.end_action = 1;
         single.weights_.set("finite-B.flac", 0); single.weights_.set("finite-C.flac", 0);
         player.current = &first; single.OnSelect(&first, &manual); single.CoreMessage(AIMP_MSG_EVENT_STREAM_START, 0, nullptr, &result);
         for (int repeat = 0; repeat < 8; ++repeat) {
@@ -1957,6 +1958,7 @@ struct PluginChecks {
         const auto file=root/ignorant::shared_settings_filename;
         std::filesystem::remove(file);std::filesystem::remove(file.wstring()+L".bak");
         Plugin plugin;plugin.playlists_=query<IAIMPServicePlaylistManager>(&manager,IID_IAIMPServicePlaylistManager);plugin.messages_=query<IAIMPServiceMessageDispatcher>(&messages,IID_IAIMPServiceMessageDispatcher);
+        plugin.preferences_file_ = root / L"local.ini";
         plugin.music_folders_={root};plugin.reload_shared_settings();
         check(!plugin.share_settings_ && !std::filesystem::exists(file),"Shared settings are off by default and do no I/O");
         ignorant::SharedSettings expected;expected.default_weight=7.5;expected.cooldown=12;expected.learning.smart=true;
@@ -1967,6 +1969,21 @@ struct PluginChecks {
         check(conflict && ignorant::SharedSettings::decode(remote).cooldown==24,"Concurrent shared changes reject publishing");
         plugin.reload_shared_settings();plugin.cooldown_=9;plugin.publish_shared_settings();ignorant::Weights saved;saved.load(file);
         check(ignorant::SharedSettings::decode(saved).cooldown==9 && std::filesystem::exists(file.wstring()+L".bak"),"Publishing preserves a backup and writes common settings");
+        plugin.minimum_weight_ = 4;
+        remote = saved;
+        remote.set("default", 8);
+        remote.save(file);
+        plugin.save_preferences();
+        saved.load(file);
+        check(saved.entries().at("minimum") == 4 && plugin.weights_.fallback() == 8,
+            "Saving a local minimum merges a remote change to a different field.");
+        remote = saved; remote.set("minimum", 6); remote.save(file);
+        plugin.minimum_weight_ = 5;
+        plugin.save_preferences();
+        saved.load(file);
+        check(saved.entries().at("minimum") == 6, "A stale same-field edit preserves the remote value.");
+        plugin.shared_edits_.clear();
+        plugin.minimum_weight_ = 1;
         saved.set("minimum",0);saved.save(file);bool invalid=false;try{plugin.reload_shared_settings();}catch(...){invalid=true;}
         check(invalid && plugin.cooldown_==9 && plugin.minimum_weight_==1,"Invalid shared data preserves current rules");
         plugin.Finalize();manager.active=nullptr;std::filesystem::remove_all(root);

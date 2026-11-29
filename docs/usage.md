@@ -29,17 +29,13 @@ Check **Play playlist once** in the panel to give weighted shuffle an end. This 
 
 Each eligible filename is selected once per pass. The next track is still drawn in proportion to the remaining weights, so higher weights are more likely to play earlier; the list is not strictly sorted by weight. Weights below the minimum stay excluded, custom weights remain supported, and duplicate playlist entries with the same filename share one place in the pass.
 
-When the pass ends, the plugin reads AIMP's **On end of playlist** setting, available under its automatic playback settings or the Repeat button's context menu:
+With both shuffle switches on, AIMP's **Repeat Playlist** setting runs a new
+weighted pass when the current pass finishes. Each pass uses fresh weights.
+**Play Playlist Once** takes precedence and stops after the current pass.
+With neither selected, **Nonstop Shuffle** uses the saved cooldown.
+AIMP's **Repeat Track** suspends weighted switching.
 
-| AIMP setting | Finite-mode behavior |
-| --- | --- |
-| Stop / do nothing | No next track is supplied and playback stops. |
-| Repeat playlist | Starts a fresh weighted pass through that playlist. |
-| Next playlist | Moves through loaded playlist order, wrapping to earlier playlists and skipping empty lists or lists with no positive weights. If no other eligible list exists, playback stops. |
-
-The panel shows **Already played**, **Remaining**, and the action at completion. **Reroll next** changes only the pending choice; it does not consume an unplayed track. Lookahead and duplicate preparation callbacks also do not advance listening progress.
-
-Cooldown controls are paused while finite mode is on because tracks already cannot repeat within a pass. The saved cooldown takes effect again when finite mode is turned off. AIMP's explicit track-repeat and manual queue choices still take precedence.
+Cooldown controls are paused during a playlist pass because tracks already cannot repeat within a pass. The saved cooldown takes effect again in Nonstop Shuffle. AIMP's explicit track-repeat and manual queue choices still take precedence.
 
 Turning this option on begins a fresh pass with the current source counted as played. Stopping, changing the plugin or AIMP Shuffle on/off state, or manually switching playlists begins a fresh pass when weighted playback resumes. Manual playback, including zero-weight tracks and Previous navigation, remains available. Weight edits preserve progress; newly eligible or added tracks can join the remaining pool.
 
@@ -51,7 +47,7 @@ The panel opens automatically whenever AIMP loads the plugin, including when wei
 
 **Next weighted choice** shows the track already supplied to AIMP, its relative chance, eligible and excluded counts, cooling-down count, and the random roll's weighted interval. Duplicate entries share one filename's cooldown and count once. Cooling-down counts are zero when cooldown is off or suspended for a short list.
 
-In finite mode, played and remaining counts describe the current pass. A completion message identifies a fresh pass, a playlist switch, or a stop.
+In finite mode, played and remaining counts describe the current pass. A completion message identifies a fresh pass or a stop.
 
 Reading the panel never rolls again. Prefetch for a later track does not replace the current track's decision. Before AIMP requests a choice, the panel reports that it is waiting; an empty eligible pool is explained explicitly. The displayed choice describes the plugin's decision, since AIMP's manual queue and repeat settings may override it.
 

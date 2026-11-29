@@ -220,6 +220,81 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
     std::filesystem::path shared_root_;
     std::map<std::string,double> shared_before_;
     bool shared_exists_=false;
+    struct SharedEdit { double before, after; };
+    std::map<std::string, SharedEdit> shared_edits_;
+    std::map<std::string, double> shared_local_;
+    bool applying_shared_ = false;
+    ULONGLONG next_shared_poll_ = 0;
+
+    ignorant::SharedSettings common_settings() const {
+        ignorant::SharedSettings value;
+        value.default_weight = weights_.fallback();
+        value.minimum = minimum_weight_;
+        value.cooldown = cooldown_;
+        value.cooldown_qualified_only = cooldown_qualified_only_;
+        value.finite = finite_;
+        value.learning = statistics_.options;
+        return value;
+    }
+
+    void check_shared_conflicts(const std::filesystem::path& root) {
+        for (const auto& entry : std::filesystem::directory_iterator(root)) {
+            if (entry.path().filename().wstring().rfind(L"IgnorantShuffle.settings.sync-conflict", 0) == 0)
+                throw std::runtime_error("Resolve the Syncthing settings conflict before publishing");
+        }
+    }
+
+    void sync_shared_settings() {
+        if (!share_settings_ || music_folders_.empty()) return;
+        const auto root = music_folders_.front();
+        const auto file = root / ignorant::shared_settings_filename;
+        if (shared_root_ != root && !shared_edits_.empty())
+            throw std::runtime_error("An unsynced edit belongs to another music folder");
+        if (!shared_edits_.empty()) {
+            check_shared_conflicts(root);
+            const bool exists = std::filesystem::exists(file);
+            if (!exists && std::filesystem::exists(file.wstring() + L".bak"))
+                throw std::runtime_error("Restore the shared settings backup before publishing");
+            ignorant::Weights values;
+            values.load(file);
+            const auto before = values.entries();
+            if (exists) {
+                const auto canonical = ignorant::SharedSettings::decode(values).encode();
+                for (const auto& [key, edit] : shared_edits_) {
+                    const auto current = canonical.entries().at(key);
+                    if (current != edit.before && current != edit.after)
+                        throw std::runtime_error("Shared setting changed on another device: " + key);
+                    values.set(key, edit.after);
+                }
+            } else {
+                if (shared_exists_) throw std::runtime_error("Shared settings file is missing");
+                values = common_settings().encode();
+            }
+            if (!exists || values.entries() != before) {
+                ignorant::Weights check;
+                check.load(file);
+                if (std::filesystem::exists(file) != exists || check.entries() != before)
+                    throw std::runtime_error("Shared settings changed during save");
+                if (exists) std::filesystem::copy_file(file, file.wstring() + L".bak", std::filesystem::copy_options::overwrite_existing);
+                values.save(file);
+            }
+            shared_edits_.clear();
+            reload_shared_settings();
+            return;
+        }
+        ignorant::Weights remote;
+        remote.load(file);
+        if (root != shared_root_ || std::filesystem::exists(file) != shared_exists_ ||
+            remote.entries() != shared_before_) reload_shared_settings();
+    }
+
+    void check_shared_settings() {
+        try { sync_shared_settings(); }
+        catch (const std::exception& error) {
+            settings_window_.feedback(from_utf8(error.what()));
+        }
+    }
+
     void reload_shared_settings() {
         if(!share_settings_)return;
         if(music_folders_.empty())throw std::runtime_error("Choose a music folder first");
@@ -233,14 +308,22 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
             const bool changed_finite=finite_!=value.finite;finite_=value.finite;
             statistics_.options=value.learning;statistics_.options_changed();
             if(changed_finite){reset_finite_progress();}
-            save_preferences();changed();refresh_cooldown_preview();update_monitor();
+            applying_shared_ = true;
+            save_preferences();
+            applying_shared_ = false;
+            changed();refresh_cooldown_preview();update_monitor();
+            if (rules_dialog_) refresh_rules_controls(rules_dialog_);
+            if (storage_dialog_) refresh_storage_controls(storage_dialog_);
         }
         shared_root_=root;shared_before_=values.entries();shared_exists_=exists;
+        shared_local_ = common_settings().encode().entries();
         settings_window_.feedback(exists?L"Shared settings loaded.":L"No shared file yet. Publish current settings to create it.");
     }
     void publish_shared_settings() {
         if(!share_settings_)throw std::runtime_error("Enable shared settings first");
         if(music_folders_.empty() || shared_root_!=music_folders_.front())throw std::runtime_error("Reload shared settings before publishing");
+        if (!shared_edits_.empty()) { sync_shared_settings(); return; }
+        check_shared_conflicts(shared_root_);
         const auto file=shared_root_/ignorant::shared_settings_filename;
         ignorant::Weights before;before.load(file);
         if(std::filesystem::exists(file)!=shared_exists_ || before.entries()!=shared_before_)throw std::runtime_error("Settings changed on another device. Reload before publishing");
@@ -250,6 +333,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
             if(shared_exists_)std::filesystem::copy_file(file,file.wstring()+L".bak",std::filesystem::copy_options::overwrite_existing);
             values.save(file);shared_before_=values.entries();shared_exists_=true;
         }
+        shared_local_ = value.encode().entries();
         settings_window_.feedback(L"Shared settings published. Sync the file with your music.");
     }
     ignorant::LibraryStatistics statistics_;
@@ -341,6 +425,18 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         }
         preferences_error_ = (success && sharing_saved) ? L"" : L"Could not save window preferences; changes apply to this session.";
         if (!success || !sharing_saved) log_.write("preferences.error", "Could not save preferences.ini");
+        if (!applying_shared_ && share_settings_ && !music_folders_.empty() &&
+            shared_root_ == music_folders_.front() && !shared_local_.empty()) {
+            const auto current = common_settings().encode();
+            for (const auto& [key, value] : current.entries()) {
+                const auto old = shared_local_.at(key);
+                if (value == old) continue;
+                const auto [edit, inserted] = shared_edits_.try_emplace(key, SharedEdit{old, value});
+                if (!inserted) edit->second.after = value;
+            }
+            shared_local_ = current.entries();
+            if (!shared_edits_.empty()) check_shared_settings();
+        }
     }
     void load_preferences() {
         if (preferences_file_.empty()) return;
@@ -430,7 +526,10 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         changed(); refresh_cooldown_preview();
         log_.write("weights.current", "weight=" + std::to_string(value) + " track=" + track);
     }
-    void reset_finite_progress() { active_pass_.reset(); ++finite_generation_; }
+    bool playlist_completed_ = false;
+    void reset_finite_progress() {
+        active_pass_.reset(); playlist_completed_ = false; ++finite_generation_;
+    }
     void set_finite(bool enabled) {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
         if (finite_ == enabled) return;
@@ -462,7 +561,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         return played;
     }
     void commit_finite_start(const Ref<IAIMPPlaylistItem>& item) {
-        if (!finite_ || !enabled_ || !shuffle_enabled() || !item) return;
+        if (!cycle_mode() || !weighted_active() || !item) return;
         const auto playlist = playlist_for(item.get());
         if (!playlist) return;
         if (audible_) { ensure_pass(audible_, playlist); active_pass_ = audible_->pass; }
@@ -501,7 +600,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         return recent;
     }
     void refresh_cooldown_preview() {
-        if (finite_) { cooldown_preview_ready_ = false; return; }
+        if (cycle_mode()) { cooldown_preview_ready_ = false; return; }
         auto current = current_track();
         auto playlist = playlist_for(current.get());
         cooldown_preview_ready_ = false;
@@ -521,7 +620,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         cooldown_preview_ready_ = true;
     }
     std::wstring cooldown_status(const ignorant::CooldownPool* pool) const {
-        if (finite_) return L"Cooldown paused - each eligible filename plays once per pass.";
+        if (cycle_mode()) return L"Cooldown paused - each eligible filename plays once per pass.";
         if (!cooldown_) return L"Cooldown off - tracks can repeat immediately.";
         if (!pool) return L"Cooldown: " + std::to_wstring(cooldown_) + L" tracks. Waiting for a playlist.";
         if (pool->fallback) return L"Playlist too short: " + std::to_wstring(pool->distinct_positive) +
@@ -569,7 +668,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
     void reroll_next() {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
         auto current = current_track();
-        if (!current || !enabled_ || !shuffle_enabled() || awaiting_stream_start_) return;
+        if (!current || !weighted_active() || awaiting_stream_start_) return;
         auto playlist = playlist_for(current.get());
         if (!playlist) return;
         auto source = source_for(current.get(), AIMP_PLAYBACKQUEUE_FLAGS_START_FROM_ITEM, playlist);
@@ -597,12 +696,13 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         state.cooldown_status = cooldown_status(cooldown_preview_ready_ ? &cooldown_preview_ : nullptr);
         const auto shuffle = shuffle_enabled();
         state.mode = !enabled_ ? L"Off - AIMP controls track order." : shuffle ? L"Active - weighted shuffle chooses the next track." : L"On, waiting - turn AIMP Shuffle on to activate.";
-        if (finite_ && enabled_ && shuffle) state.mode = L"Finite playlist - higher weights are more likely to play earlier.";
+        if (repeat_track()) state.mode = L"Repeat Track";
+        else if (enabled_ && shuffle) state.mode = finite_ ? L"Play Playlist Once" : repeat_playlist() ? L"Repeat Playlist" : L"Nonstop Shuffle";
         state.notice = preferences_error_.empty() ? L"Minimum eligible weight: " + weight_text(minimum_weight_) + L". AIMP's manual queue and repeat settings can take priority." : preferences_error_;
         if (!log_.error().empty()) state.notice = L"Logging unavailable: " + from_utf8(log_.error());
         auto current = current_track();
         state.can_set_weight = current && storage_.target(track_key(current.get())).has_value();
-        state.can_reroll = enabled_ && shuffle && current && !awaiting_stream_start_;
+        state.can_reroll = weighted_active() && current && !awaiting_stream_start_;
         state.current_track = current ? track_label(current.get()) : L"Nothing playing";
         if (current) state.current_key = wide(string_property(current.get(), AIMP_PLAYLISTITEM_PROPID_FILENAME).get());
         std::wostringstream weight;
@@ -628,9 +728,9 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         }
         state.next_track = L"Waiting for AIMP to request a track";
         state.decision = L"Each chance is proportional to eligible weight.\r\nWeight 0 is always excluded.";
-        if (!enabled_ || !shuffle) {
-            state.next_track = L"AIMP controls the next track";
-            state.decision = !enabled_ ? L"Enable weighted shuffle to use track weights." : L"Weighted decisions begin when AIMP Shuffle is on.";
+        if (!weighted_active()) {
+            state.next_track = repeat_track() ? L"AIMP is repeating the current track" : L"AIMP controls the next track";
+            state.decision = repeat_track() ? L"Weighted switching resumes when Repeat Track is off." : !enabled_ ? L"Enable weighted shuffle to use track weights." : L"Weighted decisions begin when AIMP Shuffle is on.";
             return state;
         }
         // Read the decision for the currently playing occurrence, never the last
@@ -646,22 +746,27 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
             if (beginning_ && beginning_->decision_ready) source = beginning_;
             else if (playing_ && playing_->decision_ready && !playing_->decision.index) source = playing_;
         }
+        if (playlist_completed_) {
+            state.next_track = L"Playlist completed";
+            state.decision = L"Playback stopped after one weighted pass.";
+            return state;
+        }
         if (!source || !source->decision_ready) return state;
         state.cooldown_status = cooldown_status(&source->cooldown);
         const auto& decision = source->decision;
         auto next = source->next.lock();
         std::wostringstream explanation;
-        if (finite_) {
+        if (cycle_mode()) {
             explanation << L"Already played: " << source->finite_pool.played << L" / " << source->finite_pool.positive
                 << L" | Remaining: " << source->finite_pool.positive - source->finite_pool.played << L"\r\n";
             if (source->pass_end) {
-                if (next) explanation << (source->end_action == 1 ? L"Playlist complete - repeating with a fresh weighted pass.\r\n" : L"Playlist complete - moving to the next playlist.\r\n");
+                if (next) explanation << L"Playlist complete - repeating with a fresh weighted pass.\r\n";
                 else explanation << (source->end_action == 2 ? L"Playlist complete - AIMP is set to stop.\r\n" : L"Playlist complete - no eligible tracks to continue.\r\n");
             }
         }
         if (!decision.index) {
-            state.next_track = finite_ && source->pass_end ? L"Playlist complete - playback will stop" : L"No eligible tracks - playback will stop";
-            if (finite_) state.can_reroll = false;
+            state.next_track = cycle_mode() && source->pass_end ? L"Playlist complete - playback will stop" : L"No eligible tracks - playback will stop";
+            if (cycle_mode()) state.can_reroll = false;
             explanation << L"Eligible: 0 | Below minimum excluded: " << decision.excluded;
             explanation << L"\r\nCooling down: " << source->cooldown.blocked;
         } else if (next) {
@@ -868,7 +973,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
     }
     StatisticsWindowData statistics_data() {
         std::lock_guard<std::recursive_mutex> lock(mutex_);statistics_.poll();StatisticsWindowData data;
-        data.records=statistics_.records();data.options=statistics_.options;data.collecting=statistics_.collecting;data.status=statistics_.status;data.logs=log_.tail();data.finite=finite_;
+        data.records=statistics_.records();data.options=statistics_.options;data.collecting=statistics_.collecting;data.status=statistics_.status;data.logs=log_.tail();data.finite=weighted_active() && cycle_mode();
         data.sum_device_rolls=sum_device_rolls_;
         auto playlist=playlist_for(current_track().get());
         if(playlist)for(int i=0;i<playlist->GetItemCount();++i){Ref<IAIMPPlaylistItem> item;if(SUCCEEDED(playlist->GetItem(i,IID_IAIMPPlaylistItem,item.out())) && item){const auto key=track_key(item.get());data.library.insert(statistics_.identity(key));if(selection_weight(effective_weight(key).weight)>0 && (!active_pass_ || !active_pass_->played.count(key)))++data.pass_remaining;}}
@@ -891,7 +996,12 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
     void open_monitor(bool activate = false) {
         if (shutting_down_) return;
         if (!monitor_.handle()) {
-            monitor_.on_tick = [this] { std::lock_guard<std::recursive_mutex> lock(mutex_);flush_queue_refresh(); statistics_tick(); update_tick(); update_monitor(); };
+            monitor_.on_tick = [this] { std::lock_guard<std::recursive_mutex> lock(mutex_);flush_queue_refresh(); statistics_tick(); update_tick();
+                if (GetTickCount64() >= next_shared_poll_) {
+                    next_shared_poll_ = GetTickCount64() + 5000;
+                    check_shared_settings();
+                }
+                update_monitor(); };
             monitor_.on_statistics = [this] { show_settings(3); };
             monitor_.on_updates = [this] { show_updates(); };
             monitor_.on_enabled = [this](bool enabled) { set_enabled(enabled); };
@@ -923,6 +1033,19 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         update_monitor();
         monitor_.show(activate);
     }
+
+    bool repeat_track() {
+        BOOL repeat = FALSE;
+        return messages_ && SUCCEEDED(messages_->Send(AIMP_MSG_PROPERTY_REPEAT, AIMP_MSG_PROPVALUE_GET, &repeat)) && repeat;
+    }
+
+    bool repeat_playlist() const {
+        int action = 2;
+        return messages_ && SUCCEEDED(messages_->Send(AIMP_MSG_PROPERTY_ACTION_ON_END_OF_PLAYLIST, AIMP_MSG_PROPVALUE_GET, &action)) && action == 1;
+    }
+
+    bool weighted_active() { return enabled_ && shuffle_enabled() && !repeat_track(); }
+    bool cycle_mode() const { return finite_ || repeat_playlist(); }
 
     bool shuffle_enabled() {
         BOOL enabled = FALSE;
@@ -1047,41 +1170,12 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         if (history_.size() > 256) history_.pop_front();
         return result;
     }
-    bool playlist_has_positive(const Ref<IAIMPPlaylist>& playlist) {
-        std::vector<std::string> keys;
-        for (int i = 0; i < playlist->GetItemCount(); ++i) {
-            Ref<IAIMPPlaylistItem> item;
-            if (SUCCEEDED(playlist->GetItem(i, IID_IAIMPPlaylistItem, item.out())) && item) {
-                const auto key = track_key(item.get()); if (!key.empty()) keys.push_back(key);
-            }
-        }
-        for (const auto& key : keys) if (effective_weight(key).weight >= minimum_weight_) return true;
-        return false;
-    }
     std::shared_ptr<Occurrence> finite_end(const std::shared_ptr<Occurrence>& source, const Ref<IAIMPPlaylist>& playlist,
         const Ref<IAIMPPlaylistItem>& avoid, bool reroll) {
-        // A handled null queue item means unconditional stop in the SDK. Read
-        // AIMP's end action explicitly; never delegate to its unweighted queue.
-        int action = 2;
-        if (messages_ && FAILED(messages_->Send(AIMP_MSG_PROPERTY_ACTION_ON_END_OF_PLAYLIST, AIMP_MSG_PROPVALUE_GET, &action))) action = 2;
-        if (action < 0 || action > 2) action = 2;
+        const int action = !finite_ && repeat_playlist() ? 1 : 2;
         source->pass_end = true;
         Ref<IAIMPPlaylist> target;
         if (action == 1 && source->finite_pool.positive) target = playlist;
-        else if (action == 0) {
-            const auto count = playlists_->GetLoadedPlaylistCount();
-            int current_index = -1;
-            for (int i = 0; i < count; ++i) {
-                Ref<IAIMPPlaylist> candidate;
-                if (SUCCEEDED(playlists_->GetLoadedPlaylist(i, candidate.put())) && same_object(candidate.get(), playlist.get())) { current_index = i; break; }
-            }
-            // Follow loaded playlist order, wrapping to earlier tabs. Do not
-            // replay this same list when no other eligible playlist exists.
-            for (int step = 1; current_index >= 0 && step < count; ++step) {
-                Ref<IAIMPPlaylist> candidate;
-                if (SUCCEEDED(playlists_->GetLoadedPlaylist((current_index + step) % count, candidate.put())) && candidate && playlist_has_positive(candidate)) { target = std::move(candidate); break; }
-            }
-        }
         const auto cached = source->next.lock();
         if (!reroll && target && cached && source->end_action == action && cached->pass && cached->pass != source->pass &&
             same_object(cached->playlist.get(), target.get()) && playlist_for(cached->item.get()) &&
@@ -1115,7 +1209,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         const auto mean=statistics_.mean(keys);
         for (const auto& key : keys) probabilities.push_back(learned_weight(key,mean));
         ignorant::CooldownPool pool;
-        if (finite_) {
+        if (cycle_mode()) {
             ensure_pass(source, playlist);
             // A delayed cursor probe can still refer to the preceding audible
             // source after its successor committed. Preserve that known answer.
@@ -1159,20 +1253,20 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
                 }
             }
         }
-        const auto unit = finite_ && source->finite_pool.positive == source->finite_pool.played ? 0.0 : std::generate_canonical<double, 53>(random_);
+        const auto unit = cycle_mode() && source->finite_pool.positive == source->finite_pool.played ? 0.0 : std::generate_canonical<double, 53>(random_);
         const auto decision = ignorant::choose_details(probabilities, unit);
         source->decision = decision;
         source->decision_ready = true;
         source->rerolled = reroll;
         request_monitor_update();
         if (!decision.index) {
-            if (finite_ && follow_end) return finite_end(source, playlist, avoid, reroll);
+            if (cycle_mode() && follow_end) return finite_end(source, playlist, avoid, reroll);
             log_.write("queue.next.stop", "source=" + context_id(source) + " reason=no_positive_weights excluded=" + std::to_string(decision.excluded));
             source->next.reset(); return {};
         }
         auto next = remember(items[*decision.index], playlist);
-        next->pass = finite_ ? source->pass : nullptr;
-        if (finite_) {
+        next->pass = cycle_mode() ? source->pass : nullptr;
+        if (cycle_mode()) {
             next->pass_path = source->pass_path;
             if (next->pass_path->size() != source->pass_position)
                 next->pass_path = std::make_shared<std::vector<std::string>>(source->pass_path->begin(), source->pass_path->begin() + source->pass_position);
@@ -1529,8 +1623,8 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
                 const auto id = LOWORD(wparam);
                 if(HIWORD(wparam)!=BN_CLICKED)return FALSE;
                 if (id == IDOK || id == IDCANCEL) ShowWindow(self->settings_window_.handle(),SW_HIDE);
-                else if(id==IDC_SHARE_SETTINGS){self->share_settings_=IsDlgButtonChecked(window,id)==BST_CHECKED;self->save_preferences();if(self->share_settings_)self->reload_shared_settings();else self->settings_window_.feedback(L"Sharing is off. Current settings stay on this device.");}
-                else if(id==IDC_RELOAD_SETTINGS)self->reload_shared_settings();
+                else if(id==IDC_SHARE_SETTINGS){self->share_settings_=IsDlgButtonChecked(window,id)==BST_CHECKED;self->save_preferences();if(self->share_settings_)self->reload_shared_settings();else {self->shared_edits_.clear();self->settings_window_.feedback(L"Sharing is off. Current settings stay on this device.");}}
+                else if(id==IDC_RELOAD_SETTINGS){self->reload_shared_settings();self->shared_edits_.clear();}
                 else if(id==IDC_PUBLISH_SETTINGS)self->publish_shared_settings();
                 else if (id == IDC_BROWSE_MUSIC) self->browse_music_folder(window);
                 else if (id == IDC_APPLY_STORAGE) self->apply_storage_dialog(window);
@@ -1717,7 +1811,7 @@ public:
         case AIMP_PLUGIN_INFO_NAME: return const_cast<TChar*>(L"Ignorant Shuffle " IGNORANT_SHUFFLE_WINDOWS_VERSION_W);
         case AIMP_PLUGIN_INFO_AUTHOR: return const_cast<TChar*>(L"IgnorantShuffle contributors");
         case AIMP_PLUGIN_INFO_SHORT_DESCRIPTION: return const_cast<TChar*>(L"Weighted shuffle: 0 excludes a track; larger weights play more often.");
-        case AIMP_PLUGIN_INFO_FULL_DESCRIPTION: return const_cast<TChar*>(L"Uses AIMP's Shuffle switch. Configure track weights, optional track cooldown, or finite weighted playlists that follow AIMP's end-of-playlist action. Custom weights may exceed 10. Weight storage configures the default weight (initially 5) and minimum eligible weight (initially 1, must be greater than 0).");
+        case AIMP_PLUGIN_INFO_FULL_DESCRIPTION: return const_cast<TChar*>(L"Uses AIMP's Shuffle switch. Configure track weights, optional track cooldown, or weighted playlist cycles controlled by AIMP repeat and Play Playlist Once. Custom weights may exceed 10. Weight storage configures the default weight (initially 5) and minimum eligible weight (initially 1, must be greater than 0).");
         default: return nullptr;
         }
     }
@@ -1813,6 +1907,7 @@ public:
             if (message == AIMP_MSG_EVENT_TERMINATING) { shutting_down_ = true; statistics_.finish();settings_window_.destroy();statistics_window_.destroy();monitor_.destroy(); return; }
             if (message == AIMP_MSG_EVENT_LOADED) { open_monitor(); return; }
             if (message == AIMP_MSG_EVENT_STREAM_START) {
+                playlist_completed_ = false;
                 auto started = prepared_track_ ? prepared_track_ : current_track();
                 if (started) {
                     const auto key = track_key(started.get());
@@ -1834,14 +1929,20 @@ public:
                 flush_queue_refresh();
             }
             if(message==AIMP_MSG_EVENT_PLAYER_STATE || message==AIMP_MSG_EVENT_PLAYING_FILE_INFO || (message==AIMP_MSG_EVENT_PROPERTY_VALUE && parameter==AIMP_MSG_PROPERTY_VOLUME))statistics_tick();
-            if (message == AIMP_MSG_EVENT_PROPERTY_VALUE && parameter == AIMP_MSG_PROPERTY_SHUFFLE) { reset_finite_progress(); changed(); }
-            if (message == AIMP_MSG_EVENT_PROPERTY_VALUE && parameter == AIMP_MSG_PROPERTY_ACTION_ON_END_OF_PLAYLIST && finite_) changed();
+            if (message == AIMP_MSG_EVENT_PROPERTY_VALUE &&
+                (parameter == AIMP_MSG_PROPERTY_SHUFFLE || parameter == AIMP_MSG_PROPERTY_REPEAT ||
+                 (parameter == AIMP_MSG_PROPERTY_ACTION_ON_END_OF_PLAYLIST && !finite_))) {
+                reset_finite_progress();
+                changed();
+            }
             // AIMP briefly reports STOPPED before STREAM_END and OnSelect even
             // during automatic transitions. Only a stream end without a next
             // track confirms that playback has actually finished.
-            if (message == AIMP_MSG_EVENT_STREAM_END && finite_ && !(parameter & AIMP_MES_HAS_NEXT_TRACK) && !awaiting_stream_start_) {
+            if (message == AIMP_MSG_EVENT_STREAM_END && cycle_mode() && !(parameter & AIMP_MES_HAS_NEXT_TRACK) && !awaiting_stream_start_) {
                 log_.write("shuffle.finite.reset", "reason=stream_ended_without_next flags=" + std::to_string(parameter));
+                const bool completed = finite_ && audible_ && audible_->pass_end && audible_->finite_pool.positive > 0;
                 reset_finite_progress();
+                playlist_completed_ = completed;
                 history_.clear(); playing_.reset(); audible_.reset(); cursor_source_.reset(); beginning_.reset();
                 queue_refresh_pending_ = false;
             }
@@ -1860,7 +1961,7 @@ public:
     HRESULT WINAPI GetNext(IUnknown* current, LongWord flags, IAIMPPlaybackQueueItem* output) override {
         if (!output) return FALSE;
         std::lock_guard<std::recursive_mutex> lock(mutex_);
-        const auto active = enabled_ && playlists_ && shuffle_enabled();
+        const auto active = playlists_ && weighted_active();
         log_.write("queue.next.request", "active=" + std::to_string(active) + " flags=" + std::to_string(flags) + " playing=" + context_id(playing_) + ' ' + describe_item(current));
         if (!active) return FALSE;
         try {
@@ -1878,7 +1979,7 @@ public:
         if (!output) return FALSE;
         std::lock_guard<std::recursive_mutex> lock(mutex_);
         log_.write("queue.previous.request", "flags=" + std::to_string(flags) + " playing=" + context_id(playing_) + ' ' + describe_item(current));
-        if (!enabled_ || !playlists_ || !shuffle_enabled()) return FALSE;
+        if (!playlists_ || !weighted_active()) return FALSE;
         try {
             auto playlist = playlist_for(current);
             if (!playlist) return handled({}, output);
@@ -1898,7 +1999,7 @@ public:
         if (!output || !item || !playlists_) return;
         try {
             prepared_track_ = query<IAIMPPlaylistItem>(item, IID_IAIMPPlaylistItem);
-            if (!enabled_ || !shuffle_enabled()) { request_monitor_update(); return; }
+            if (!weighted_active()) { request_monitor_update(); return; }
             auto track = query<IAIMPPlaylistItem>(item, IID_IAIMPPlaylistItem);
             auto playlist = playlist_for(item);
             bool history_navigation = false;
@@ -1939,7 +2040,7 @@ public:
                 if (selected && selected->started) queue_refresh_pending_ = true;
             }
             if (playing_) {
-                if (finite_) ensure_pass(playing_, playing_->playlist);
+                if (cycle_mode()) ensure_pass(playing_, playing_->playlist);
                 playing_->started = true; playing_->planned = true;
             }
             awaiting_stream_start_ = true;
