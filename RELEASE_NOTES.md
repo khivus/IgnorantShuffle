@@ -1,13 +1,10 @@
-# IgnorantShuffle Windows v0.20.0
+# IgnorantShuffle Windows v0.21.0
 
-## Added
+## Playback
 
-- Save the Next roll counter in shared statistics and retain it across restarts.
-- Choose This device or All devices in Statistics to display independent or combined roll totals.
-- Use the session counter while statistics collection is paused.
+- Weighted Shuffle follows AIMP's repeat settings. Repeat Track lets AIMP replay the current track. Repeat Playlist plays each eligible track once per cycle, and No Repeat keeps shuffle running.
+- Use Play Playlist Once to finish after a single weighted cycle. The player shows the active mode, why switching is suspended, and how many eligible tracks have played or remain.
 
 ## Fixes
 
-- Prevent queue prefetch from adding an extra count when rerolling the next track.
-
-Windows version **0.20.0**. Bundled core **0.3.1**. Includes x64 and x86.
+- Minimum Eligible Weight now syncs in both directions. Other shared rules use the same fix, so changing one setting no longer republishes older values for unrelated settings.

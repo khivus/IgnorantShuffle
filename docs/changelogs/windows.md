@@ -3,6 +3,11 @@
 Version history for the Windows AIMP plugin, newest first. See the
 [component changelog index](../../CHANGELOG.md) and [versioning policy](../versioning.md).
 
+## 0.21.0
+
+- Follow AIMP repeat settings and show weighted playlist progress.
+- Sync Minimum Eligible Weight and other shared rules in both directions.
+
 ## 0.20.0
 
 - Save Next roll totals across restarts and choose independent or combined device counts in Statistics.

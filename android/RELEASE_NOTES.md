@@ -1,16 +1,10 @@
-# IgnorantShuffle Android v0.16.0
+# IgnorantShuffle Android v0.17.0
 
-## Added
+## Playback
 
-- Save the Next roll counter in shared statistics and retain it across restarts.
-- Choose This device or All devices in Statistics to display independent or combined roll totals.
-- Use the session counter while statistics collection is paused.
+- Weighted Shuffle follows AIMP's repeat settings. Repeat Track lets AIMP replay the current track. Repeat Playlist plays each eligible track once per cycle, and No Repeat keeps shuffle running.
+- Use Play Playlist Once to finish after a single weighted cycle. The player shows the active mode, why switching is suspended, and how many eligible tracks have played or remain.
 
 ## Fixes
 
-- Update the roll counter immediately after rerolling while saving in the background.
-- Preserve the pending choice when moving back and forward through listening history and count only new weighted rolls.
-
-Android version **0.16.0**, versionCode **21**. Bundled core **0.3.1**.
-Requires Android 8.0+ and uses the existing application ID and pinned update signing key.
-The Android companion remains a preview build.
+- Minimum Eligible Weight now syncs in both directions. Other shared rules use the same fix, so changing one setting no longer republishes older values for unrelated settings.

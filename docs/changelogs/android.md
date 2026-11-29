@@ -4,6 +4,11 @@ Local preview build history for the Android companion, newest first. See the
 [component changelog index](../../CHANGELOG.md) and [versioning policy](../versioning.md).
 These entries do not imply published GitHub releases.
 
+## 0.17.0 (versionCode 22)
+
+- Follow AIMP repeat settings and show weighted playlist progress.
+- Sync Minimum Eligible Weight and other shared rules in both directions.
+
 ## 0.16.0 (versionCode 21)
 
 - Save Next roll totals across restarts and choose independent or combined device counts in Statistics.

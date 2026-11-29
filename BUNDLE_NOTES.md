@@ -1,12 +1,8 @@
-## Added
+## Playback
 
-- Keep the Next roll counter across app restarts on Windows and Android while statistics collection is enabled.
-- Choose This device or All devices in Statistics to show your device's count or the combined count from synced devices.
+- Weighted Shuffle follows AIMP's repeat settings. Repeat Track lets AIMP replay the current track. Repeat Playlist plays each eligible track once per cycle, and No Repeat keeps shuffle running.
+- Use Play Playlist Once to finish after a single weighted cycle. The player shows the active mode, why switching is suspended, and how many eligible tracks have played or remain.
 
 ## Fixes
 
-- Prevent Windows queue prefetch from adding an extra count when rerolling the next track.
-- Update the Android counter immediately after rerolling.
-- Keep the Android counter steady when moving back and forward through listening history, preserving the pending choice.
-
-The Android companion remains a preview build.
+- Minimum Eligible Weight now syncs in both directions. Other shared rules use the same fix, so changing one setting no longer republishes older values for unrelated settings.
