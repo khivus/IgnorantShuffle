@@ -31,7 +31,7 @@ data class Settings(val defaultWeight: Double = 5.0, val cooldown: Int = 3, val 
 
 data class Choice(val track: Track?, val probability: Double = 0.0, val eligible: Int = 0,
     val excluded: Int = 0, val blocked: Int = 0, val cooldownFallback: Boolean = false,
-    val remaining: Int = 0, val historyIndex: Int? = null, val queueEntryId: String? = null)
+    val remaining: Int = 0, val historyIndex: Int? = null, val queueEntryId: String? = null, val nextCycle: Boolean = false)
 
 fun interface Planner {
     fun choose(tracks: List<Track>, weights: DoubleArray, recent: List<String>, played: List<String>,
@@ -58,6 +58,15 @@ class NativePlanner : Planner {
 }
 
 class ShuffleModel(private val planner: Planner, private val nativeLearning: Boolean=false) {
+    var repeatPlaylist = false
+        private set
+    val finiteCycle get() = settings.finite || repeatPlaylist
+    fun setRepeatPlaylist(value: Boolean) {
+        if (value == repeatPlaylist) return
+        repeatPlaylist = value
+        newPass()
+    }
+
     var tracks: List<Track> = emptyList(); private set
     var settings = Settings(); private set
     var weights: Map<String, Double> = emptyMap(); private set
@@ -140,9 +149,10 @@ class ShuffleModel(private val planner: Planner, private val nativeLearning: Boo
         }) invalidatePreview()
     }
 
-    fun confirmPlaying(track: Track, restarted: Boolean = false) {
+    fun confirmPlaying(track: Track, restarted: Boolean = false, advanceCycle: Boolean = false) {
         val key = track.key
-        if (key == currentKey && !restarted) return
+        if (key == currentKey && !restarted && !advanceCycle) return
+        if (advanceCycle) played.clear()
         val target = navigation
         val fromHistory = target != null && timeline.getOrNull(target) == key
         if (fromHistory) {
@@ -165,7 +175,7 @@ class ShuffleModel(private val planner: Planner, private val nativeLearning: Boo
         currentKey = key
         if (!settings.cooldownQualifiedOnly) recent.add(key)
         if (recent.size > 10001) recent.removeAt(0)
-        if (settings.finite) played.add(key)
+        if (finiteCycle) played.add(key)
         preview = if (fromHistory && cursor == timeline.lastIndex) savedFuture else null
         if (preview != null) choiceSequence++
         if (cursor == timeline.lastIndex) savedFuture = null
@@ -180,7 +190,7 @@ class ShuffleModel(private val planner: Planner, private val nativeLearning: Boo
 
     fun newPass() {
         played.clear()
-        currentKey?.let { if (settings.finite) played.add(it) }
+        currentKey?.let { if (finiteCycle) played.add(it) }
         invalidatePreview()
     }
 
@@ -203,8 +213,12 @@ class ShuffleModel(private val planner: Planner, private val nativeLearning: Boo
         // Apply the eligibility cutoff before native cooldown/finite-pass rules,
         // while preserving the actual stored weights and their relative chances.
         val selectionWeights = tracks.map(::selectionWeight).toDoubleArray()
-        return planner.choose(tracks, selectionWeights, recent.toList(), played.toList(),
-            settings, if (reroll) old?.track?.key.orEmpty() else "").also {
+        val rules = settings.copy(finite = finiteCycle)
+        val avoid = if (reroll) old?.track?.key.orEmpty() else ""
+        val choice = planner.choose(tracks, selectionWeights, recent.toList(), played.toList(), rules, avoid)
+        return (if (repeatPlaylist && !settings.finite && choice.track == null && selectionWeights.any { it > 0 })
+            planner.choose(tracks, selectionWeights, recent.toList(), emptyList(), rules, avoid).copy(nextCycle = true)
+        else choice).also {
                 preview = it; choiceSequence++
                 if (it.track != null) rollCount++
             }

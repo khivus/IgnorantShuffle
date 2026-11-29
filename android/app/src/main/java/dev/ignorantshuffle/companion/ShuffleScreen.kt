@@ -208,10 +208,13 @@ private data class SwitchingStatus(val title: String, val detail: String, val re
 private fun AimpController.switchingStatus(): SwitchingStatus = when {
     !permission -> SwitchingStatus("Won’t switch songs", "Notification access is missing. Grant access to connect to AIMP.")
     !connected -> SwitchingStatus("Disconnected", "Won’t change songs automatically. Start music in AIMP to connect.")
+    aimpRepeat == 1 -> SwitchingStatus("Repeat Track", "AIMP is repeating the current track.")
+    cycleFinished -> SwitchingStatus("Playlist completed", "Every eligible track in this pass has played.")
     !automatic && aimpShuffle == AimpShuffleMode.OFF -> SwitchingStatus("Won’t switch songs", "Automatic shuffle and AIMP shuffle are off. Enable both for automatic song changes.")
     !automatic -> SwitchingStatus("Won’t switch songs", "Automatic shuffle is off. Enable it in Player for automatic song changes.")
     aimpShuffle == AimpShuffleMode.OFF -> SwitchingStatus("Won’t switch songs", "AIMP shuffle is off. Turn Shuffle on in AIMP for automatic song changes.")
     aimpShuffle != AimpShuffleMode.ON -> SwitchingStatus("Waiting for AIMP", "Won’t change songs automatically until AIMP reports that Shuffle is on.")
+    aimpRepeat !in 0..3 -> SwitchingStatus("Waiting for AIMP", "Waiting for AIMP to report its repeat mode.")
     storageError != null || folder.blocked -> SwitchingStatus("Won’t switch songs", "Settings or music-folder weights are loading or unavailable. Restore access to resume automatic song changes.")
     pending -> SwitchingStatus("Switching song", "Automatic shuffle and AIMP shuffle are on. Waiting for AIMP to confirm playback.", true)
     playback.state != 3 -> SwitchingStatus("Waiting for playback", "Automatic shuffle and AIMP shuffle are on. Start playback in AIMP to resume automatic song changes.")
@@ -260,7 +263,8 @@ private fun PlayerPage(m: AimpController, access: () -> Unit, openAimp: () -> Un
                     "${String.format(Locale.ROOT, "%.1f", choice.probability * 100)}% at roll · ${choice.eligible} eligible · ${choice.blocked} cooling",
                     style = MaterialTheme.typography.bodySmall)
                 if (choice.cooldownFallback) Text("Short playlist: cooldown fallback is active.", style = MaterialTheme.typography.bodySmall)
-                if (m.settings.finite) Text("${choice.remaining} remaining in this pass", style = MaterialTheme.typography.bodySmall)
+                if (m.playbackMode.isNotEmpty()) Text(m.playbackMode, style = MaterialTheme.typography.bodySmall)
+                if (m.finiteCycle) Text("${m.passCount} played · ${m.remainingEligible} remaining", style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PlaybackActionButton(busy = m.pending, label = "Previous", onClick = m::smartPrevious, enabled = ready && m.canPrevious, modifier = Modifier.weight(1f))
                     PlaybackActionButton(busy = m.pending, label = "Next", onClick = m::smartNext, enabled = ready && choice.track != null, modifier = Modifier.weight(1f))
@@ -359,7 +363,7 @@ private fun ShufflePage(m: AimpController, chooseMusicFolder: () -> Unit, import
     var removingRoot by rememberSaveable { mutableStateOf<String?>(null) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = pagePadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { Intro(group, when (group) {
-            "Shuffle rules" -> "Listening balance and Smart weights apply immediately. Weights, cooldown and Finite pass require Apply shuffle settings."
+            "Shuffle rules" -> "Listening balance and Smart weights apply immediately. Weights, cooldown and Play Playlist Once require Apply shuffle settings."
             "Playback" -> "Combined switching applies immediately. Timing fields and presets require their Apply button."
             else -> "Changes are saved when you use each action."
         }) }
@@ -520,7 +524,7 @@ private fun ShufflePage(m: AimpController, chooseMusicFolder: () -> Unit, import
         }
         if (group == "Shuffle rules") item {
             Section("Weights & cooldown") {
-                Text("Changes in this section take effect only after tapping Apply shuffle settings, including Finite pass.", style = MaterialTheme.typography.bodySmall)
+                Text("Changes in this section take effect only after tapping Apply shuffle settings, including Play Playlist Once.", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(default, { default = it }, label = { Text("Default weight") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 Text("Used for tracks without a saved weight. Fractions and values above 10 are supported.", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(minimum, { minimum = it }, label = { Text("Minimum eligible weight") },
@@ -529,7 +533,7 @@ private fun ShufflePage(m: AimpController, chooseMusicFolder: () -> Unit, import
                 OutlinedTextField(cooldown, { cooldown = it }, label = { Text("Cooldown in tracks") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 Text("0 turns cooldown off. Short lists fall back to choices at or above the minimum weight.", style = MaterialTheme.typography.bodySmall)
                 Toggle("Cooldown only after a qualified listen", "Early skips stay eligible. Cooldown advances with qualified listens: 30 seconds or half the track, whichever is shorter.", cooldownQualifiedOnly, onChange = { cooldownQualifiedOnly = it })
-                Toggle("Finite pass", "Play each eligible identity once, then complete the pass", finite, onChange = { finite = it })
+                Toggle("Play Playlist Once", "Play each eligible track once, then stop playback", finite, onChange = { finite = it })
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 ActionButton(onClick = {
                     val value = Settings(default.toDoubleOrNull() ?: Double.NaN, cooldown.toIntOrNull() ?: -1, finite,
@@ -538,9 +542,9 @@ private fun ShufflePage(m: AimpController, chooseMusicFolder: () -> Unit, import
                 }, enabled = !m.pending && m.storageError == null, modifier = Modifier.fillMaxWidth()) { Text("Apply shuffle settings") }
             }
         }
-        if (group == "Shuffle rules" && m.settings.finite) item {
+        if (group == "Shuffle rules" && m.finiteCycle) item {
             Section("Current pass") {
-                Text("${m.passCount} identities heard · ${m.preview.remaining} eligible tracks remaining")
+                Text("${m.passCount} played · ${m.remainingEligible} eligible tracks remaining")
                 ActionButton(onClick = m::newPass, enabled = !m.pending) { Text("Start a new pass") }
             }
         }

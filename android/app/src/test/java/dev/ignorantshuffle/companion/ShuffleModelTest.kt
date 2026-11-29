@@ -20,6 +20,27 @@ class ShuffleModelTest {
     }
     private fun model(p: FakePlanner = FakePlanner()) = ShuffleModel(p).also { it.catalog(listOf(a, b)) }
 
+    @Test fun repeatedPlaylistCommitsNewCycleOnlyWhenPlaybackStarts() {
+        val planner = Planner { tracks, weights, _, played, _, _ ->
+            Choice(tracks.indices.firstOrNull { weights[it] > 0 && tracks[it].key !in played }?.let(tracks::get))
+        }
+        val model = ShuffleModel(planner)
+        model.catalog(listOf(a, b))
+        model.setRepeatPlaylist(true)
+        model.confirmPlaying(a)
+        assertEquals(b, model.next().track)
+        model.confirmPlaying(b)
+        val rollover = model.next()
+        assertTrue(rollover.nextCycle)
+        assertEquals(a, rollover.track)
+        assertEquals(setOf(a.key, b.key), model.played)
+        model.confirmPlaying(a, advanceCycle = true)
+        assertEquals(setOf(a.key), model.played)
+        model.configure(Settings(finite = true), emptyMap())
+        model.confirmPlaying(b)
+        assertNull(model.next().track)
+    }
+
     @Test fun cooldownWaitsForQualification() {
         val planner = FakePlanner()
         val m = model(planner)

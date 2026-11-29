@@ -7,6 +7,7 @@ data class Playback(val state: Int = 0, val title: String = "No track", val arti
 object PlaybackEvidence {
     fun confirmed(label: String, target: String?, before: Playback, now: Playback): Boolean = when (label) {
         "Play" -> before.state != 3 && now.state == 3
+        "Stop" -> before.state != 1 && now.state == 1
         "Pause" -> before.state != 2 && now.state == 2
         else -> target != null && now.state == 3 && now.track?.key == target &&
             (before.track?.key != target || before.state != 3 || (before.position >= 3000 && now.position in 0..999))

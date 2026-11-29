@@ -138,7 +138,7 @@ internal fun StatisticsPage(m: AimpController, export: (String) -> Unit) {
             item { Metric("Rerolls",(s.shuffle["reroll"]?:0).toString()) }
             item { Metric("Cooldown fallbacks",(s.shuffle["cooldown_fallback"]?:0).toString()) }
             item { Metric("Finite passes started / completed","${s.shuffle["pass_started"]?:0} / ${s.shuffle["pass_completed"]?:0}") }
-            item { Metric("Current finite pass",if(m.settings.finite) "${m.passCount} identities heard · ${m.preview.remaining} eligible remaining (live)" else "Off") }
+            item { Metric("Current finite pass",if(m.finiteCycle) "${m.playbackMode}: ${m.passCount} played, ${m.remainingEligible} eligible remaining" else "Off") }
             item { Text("Fallbacks count confirmed selections, not previews. Current progress is live; historical counters follow the date filter.",style=MaterialTheme.typography.bodySmall) }
         }
         if(s.tracks.isEmpty()) item { Text("No observed listening in this range. Start AIMP playback; previews and paused time do not count.") }

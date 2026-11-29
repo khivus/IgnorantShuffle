@@ -75,6 +75,18 @@ class AimpController(private val context: Context) {
         { e -> log("CPU protection failed: $e"); disableAutomatic("Timed mode stopped: CPU protection unavailable") })
     private var compat: MediaControllerCompat? = null
     private var compatCallback: MediaControllerCompat.Callback? = null
+    var aimpRepeat by mutableStateOf(-1); private set
+    val playbackMode get() = when {
+        aimpRepeat == 1 -> "Repeat Track"
+        !automatic || !automaticPlaybackAllowed() -> ""
+        settings.finite -> "Play Playlist Once"
+        aimpRepeat == 2 || aimpRepeat == 3 -> "Repeat Playlist"
+        else -> "Nonstop Shuffle"
+    }
+    val finiteCycle get() = automatic && automaticPlaybackAllowed() && model.finiteCycle
+    private var playlistFinished by mutableStateOf(false)
+    val cycleFinished get() = playlistFinished
+    val remainingEligible get() = tracks.filter(model::eligible).map { it.key }.distinct().count { it !in model.played }
     var aimpShuffle by mutableStateOf(AimpShuffleMode.UNKNOWN); private set
     private var native: MediaController? = null
     private var callback: MediaController.Callback? = null
@@ -179,18 +191,23 @@ class AimpController(private val context: Context) {
     private var sharedGeneration = 0L
     private var sharedBefore: String? = null
     private var sharedRoot: String? = null
+    private val sharedSettingsRoot get() = folder.config.roots.firstOrNull()?.uri
     private fun commonSettings() = PortableSettings(settings, preferences.balanceListening, preferences.balanceStrength, preferences.smartWeights)
     fun changeSharedSettings(enabled: Boolean) {
         sharedGeneration++; sharedStore.edit().putBoolean("enabled", enabled).apply(); shareSettings = enabled
-        sharedSettingsStatus = if(enabled) "Saving current shared settings" else "Sharing is off; current settings stay on this device"
+        sharedSettingsStatus = if(enabled) "Loading shared settings" else "Sharing is off; current settings stay on this device"
         acknowledge(sharedSettingsStatus)
-        if(enabled) queueSharedSettingsSave()
+        if(enabled) loadSharedSettings(automaticLoad = false)
     }
-    fun reloadSharedSettings() = loadSharedSettings(automaticLoad = false)
+    fun reloadSharedSettings() {
+        if (publishingSettings) return
+        sharedStore.edit().remove("pendingPatch").remove("pendingRoot").apply()
+        loadSharedSettings(automaticLoad = false)
+    }
     private fun loadSharedSettings(automaticLoad: Boolean) {
         if(!shareSettings) return
-        if (sharedStore.contains("pendingSettings")) { publishPendingSettings(); return }
-        val root = folder.config.root ?: run { sharedSettingsStatus = "Choose a music folder first"; acknowledge(sharedSettingsStatus); return }
+        if (sharedStore.contains("pendingPatch")) { publishPendingSettings(); return }
+        val root = sharedSettingsRoot ?: run { sharedSettingsStatus = "Choose a music folder first"; acknowledge(sharedSettingsStatus); return }
         val generation = ++sharedGeneration; val localBefore = commonSettings()
         sharedWorker.execute {
             runCatching {
@@ -198,7 +215,7 @@ class AimpController(private val context: Context) {
                 SharedWeightFile.read(docs)
                 docs.find(PortableWeights.FILENAME)?.let(docs::read)
             }.onSuccess { text -> handler.post {
-                if(!shareSettings || folder.config.root != root || generation != sharedGeneration) return@post
+                if(!shareSettings || sharedSettingsRoot != root || generation != sharedGeneration) return@post
                 try {
                     check(!pending && storageError == null) { "Wait for playback confirmation and restore local settings access before reloading" }
                     check(commonSettings() == localBefore) { "Local settings changed while loading; reload again" }
@@ -227,44 +244,98 @@ class AimpController(private val context: Context) {
             } }.onFailure { e -> handler.post { sharedSettingsStatus = "Shared settings unavailable: ${e.message}"; acknowledge(sharedSettingsStatus) } }
         }
     }
+    private val sharedPoll = object : Runnable {
+        override fun run() {
+            if (shareSettings && !publishingSettings && !pending && sharedSettingsRoot != null) {
+                loadSharedSettings(automaticLoad = true)
+            }
+            handler.postDelayed(this, 5000)
+        }
+    }
+
     private var publishingSettings = false
-    private fun queueSharedSettingsSave() {
+    private fun queueSharedSettingsSave(before: PortableSettings, initialize: Boolean = false) {
         if (!shareSettings || applyingShared) return
-        // Persist the intent before starting I/O, so a killed process retries it.
+        val root = sharedSettingsRoot ?: return
+        val existing = sharedStore.getString("pendingPatch", null)
+        check(existing == null || sharedStore.getString("pendingRoot", null) == root) {
+            "An unsynced edit belongs to another music folder"
+        }
+        val patch = existing?.let(PortableWeights::parse).orEmpty().toMutableMap()
+        val previous = before.values()
+        for ((key, value) in commonSettings().values()) {
+            val old = previous.getValue(key)
+            if (value != old) {
+                patch.putIfAbsent("base/$key", old)
+                patch[key] = value
+            }
+        }
+        if (initialize && patch.isEmpty()) {
+            for ((key, value) in commonSettings().values()) patch["seed/$key"] = value
+        }
+        if (patch.isEmpty()) return
+        if (sharedRoot == root && sharedBefore == null)
+            for ((key, value) in previous) patch.putIfAbsent("seed/$key", value)
         sharedGeneration++
-        check(sharedStore.edit().putString("pendingSettings", commonSettings().encode()).commit()) { "Cannot queue shared settings save" }
+        check(sharedStore.edit().putString("pendingPatch", PortableWeights.write(patch))
+            .putString("pendingRoot", root).commit()) { "Cannot queue shared settings save" }
         publishPendingSettings()
     }
-    fun publishSharedSettings() = guarded { queueSharedSettingsSave() }
+    fun publishSharedSettings() = guarded { queueSharedSettingsSave(commonSettings(), initialize = true) }
     private fun publishPendingSettings() {
         if (!shareSettings || publishingSettings) return
-        val payload = sharedStore.getString("pendingSettings", null) ?: return
-        val root = folder.config.root ?: run {
+        val payload = sharedStore.getString("pendingPatch", null) ?: return
+        val root = sharedSettingsRoot ?: run {
             sharedSettingsStatus = "Saved on this device; choose a music folder to finish sharing"
             return
         }
+        if (sharedStore.getString("pendingRoot", null) != root) {
+            sharedSettingsStatus = "An unsynced edit belongs to another music folder"
+            return
+        }
         publishingSettings = true
-        sharedSettingsStatus = "Saved on this device; saving shared settings"
         sharedWorker.execute {
             runCatching {
-                val value = PortableSettings.decode(payload)
+                val patch = PortableWeights.parse(payload)
                 val docs = PortableSettings.documents(MusicFolderStore(context).documents(Uri.parse(root)))
-                SharedWeightFile.edit(docs) { it.putAll(value.values()) }
-                requireNotNull(docs.find(PortableWeights.FILENAME)).let(docs::read)
+                SharedWeightFile.edit(docs) { values ->
+                    check(docs.names().none { it.startsWith("IgnorantShuffle.settings.sync-conflict", ignoreCase = true) }) {
+                        "Resolve the Syncthing settings conflict before publishing"
+                    }
+                    PortableSettings.applyPatch(values, patch)
+                }
+                requireNotNull(docs.find(PortableWeights.FILENAME)).let(docs::read).also(PortableSettings::decode)
             }.onSuccess { text -> handler.post {
                 publishingSettings = false
-                sharedStore.edit().putString("loaded:$root", payload).apply()
-                if (sharedStore.getString("pendingSettings", null) == payload) {
-                    sharedStore.edit().remove("pendingSettings").commit()
+                val queued = sharedStore.getString("pendingPatch", null)
+                if (queued == payload) {
+                    sharedStore.edit().remove("pendingPatch").remove("pendingRoot").commit()
+                } else if (queued != null && sharedStore.getString("pendingRoot", null) == root) {
+                    val latest = PortableWeights.parse(queued).toMutableMap()
+                    val published = PortableSettings.decode(text).values()
+                    val sent = PortableWeights.parse(payload)
+                    for ((key, value) in sent.filterKeys { !it.contains('/') && it != "initialize" }) {
+                        if (published[key] == value && latest["base/$key"] == sent["base/$key"] && key in latest) {
+                            if (latest[key] == value) {
+                                latest.remove(key)
+                                latest.remove("base/$key")
+                            } else latest["base/$key"] = value
+                        }
+                    }
+                    val edit = sharedStore.edit()
+                    if (latest.keys.any { !it.contains('/') }) edit.putString("pendingPatch", PortableWeights.write(latest))
+                    else edit.remove("pendingPatch").remove("pendingRoot")
+                    edit.commit()
                 }
-                if (folder.config.root == root) { sharedRoot = root; sharedBefore = text }
+                if (sharedSettingsRoot == root) { sharedRoot = root; sharedBefore = text }
                 sharedSettingsStatus = "Settings saved on this device and in the shared file"
                 acknowledge(sharedSettingsStatus)
-                publishPendingSettings()
+                loadSharedSettings(automaticLoad = true)
             } }.onFailure { e -> handler.post {
                 publishingSettings = false
-                sharedSettingsStatus = "Saved on this device; shared save will retry: ${e.message}"
-                acknowledge(sharedSettingsStatus)
+                val message = "Saved on this device; shared save pending: ${e.message}"
+                if (sharedSettingsStatus != message) acknowledge(message)
+                sharedSettingsStatus = message
             } }
         }
     }
@@ -290,6 +361,8 @@ class AimpController(private val context: Context) {
     }
 
     init {
+        sharedStore.edit().remove("pendingSettings").apply()
+        handler.postDelayed(sharedPoll, 5000)
         events = journal.tail()
         runCatching { preferenceStore.load() }.onSuccess { preferences = it }
             .onFailure { log("Preference read failed; using defaults: $it") }
@@ -332,7 +405,7 @@ class AimpController(private val context: Context) {
         preferenceStore.save(value)
         if (!value.logging) log("Automatic logging disabled by user")
         preferences = value
-        if (commonSettings() != commonBefore) queueSharedSettingsSave()
+        if (commonSettings() != commonBefore) queueSharedSettingsSave(commonBefore)
         model.balance(value.balanceListening, learningCounts(),value.balanceStrength)
         model.smartWeights(value.smartWeights,learningScores())
         if(value.smartWeights.persist && !preferencesBeforeLearning.persist && statistics.ready)folder.seedAdjustments(tracks.associateWith { smartScore(it) })
@@ -437,6 +510,7 @@ class AimpController(private val context: Context) {
         val modeCallback = object : MediaControllerCompat.Callback() {
             private fun active() = native?.sessionToken == c.sessionToken
             override fun onSessionReady() { if (active()) guarded { read() } }
+            override fun onRepeatModeChanged(repeatMode: Int) { if (active()) guarded { read() } }
             override fun onShuffleModeChanged(shuffleMode: Int) { if (active()) guarded { read() } }
         }
         compat = compatibility; compatCallback = modeCallback
@@ -460,7 +534,7 @@ class AimpController(private val context: Context) {
         disableAutomatic(if (preferences.automatic) "Timed mode waiting for AIMP: $reason" else "Timed automatic mode is off")
         native?.let { c -> callback?.let { cb -> runCatching { c.unregisterCallback(cb) } } }
         compat?.let { c -> compatCallback?.let { cb -> runCatching { c.unregisterCallback(cb) } } }
-        compat = null; compatCallback = null; aimpShuffle = AimpShuffleMode.UNKNOWN
+        compat = null; compatCallback = null; aimpShuffle = AimpShuffleMode.UNKNOWN; aimpRepeat = -1; playlistFinished = false
         native = null; callback = null; connected = false; actions = 0
         // Disconnect cancels work, not the user's saved on/off choice.
         automatic = preferences.automatic
@@ -482,7 +556,7 @@ class AimpController(private val context: Context) {
 
     private fun uri(value: String?): String? = value?.takeIf { it.isNotBlank() && !Uri.parse(it).scheme.isNullOrBlank() }
 
-    private data class SessionSnapshot(val mode: AimpShuffleMode, val state: PlaybackState?,
+    private data class SessionSnapshot(val mode: AimpShuffleMode, val repeat: Int, val state: PlaybackState?,
         val metadata: MediaMetadata?, val queue: List<Track>, val audioInfo: MediaController.PlaybackInfo?)
 
     private fun snapshot(c: MediaController, compatibility: MediaControllerCompat?): SessionSnapshot {
@@ -492,7 +566,7 @@ class AimpController(private val context: Context) {
                 d.title?.toString().orEmpty(), d.subtitle?.toString().orEmpty())
         }.orEmpty()
         return SessionSnapshot(AimpShuffleMode.fromSession(runCatching { compatibility?.shuffleMode ?: -1 }.getOrDefault(-1)),
-            c.playbackState, c.metadata, queue, c.playbackInfo)
+            runCatching { compatibility?.repeatMode ?: -1 }.getOrDefault(-1), c.playbackState, c.metadata, queue, c.playbackInfo)
     }
 
     private fun readAsync() {
@@ -515,7 +589,16 @@ class AimpController(private val context: Context) {
         observationVersion++
         val mode = snapshot?.mode ?: AimpShuffleMode.fromSession(runCatching { compat?.shuffleMode ?: -1 }.getOrDefault(-1))
         if (aimpShuffle != mode) log("AIMP shuffle mode: $aimpShuffle -> $mode")
+        val repeat = snapshot?.repeat ?: runCatching { compat?.repeatMode ?: -1 }.getOrDefault(-1)
+        if (aimpShuffle != mode || aimpRepeat != repeat) {
+            reactive.reset()
+            handler.removeCallbacks(endTimer); scheduled = null
+            model.setRepeatPlaylist(repeat == 2 || repeat == 3)
+            model.newPass()
+            passStarted = false; passCompleted = false; playlistFinished = false
+        }
         aimpShuffle = mode
+        aimpRepeat = repeat
         val state = if (snapshot != null) snapshot.state else c.playbackState
         val metadata = if (snapshot != null) snapshot.metadata else c.metadata
         val queue = snapshot?.queue ?: if (refreshQueue || tracks.isEmpty()) c.queue?.map {
@@ -550,7 +633,7 @@ class AimpController(private val context: Context) {
         actions = state?.actions ?: 0
         if (next.title != playback.title || next.state != playback.state || next.track?.key != playback.track?.key)
             log("Observed state=${next.state}; title=${next.title}; id=$mediaId; queueId=${current?.queueId}; position=${next.position}; actions=0x${actions.toString(16)}")
-        val reactiveReady = automatic && automaticPlaybackAllowed() &&
+        val reactiveReady = automatic && !playlistFinished && automaticPlaybackAllowed() &&
             connected && permission && storageError == null && !folder.blocked
         if (!reactiveReady) {
             reactive.reset(); handler.removeCallbacks(reactivePoll)
@@ -574,10 +657,9 @@ class AimpController(private val context: Context) {
                     playback = next
                     log("REACTIVE roll=${decision.roll.sequence}; observed=${decision.rejected}; target=${decision.roll.choice.track?.key}; stable=${preferences.correctionDelayMs}ms")
                     if (decision.roll.choice.track == null) {
-                        disableAutomatic("Reactive mode: no eligible tracks / finite pass complete")
-                        check(supportsBasic(false)) { "AIMP does not advertise Pause" }
-                        begin("Pause", null, correctivePause = true)
-                        c.transportControls.pause()
+                        playlistFinished = settings.finite && passCompleted
+                        automaticStatus = if (playlistFinished) "Playlist completed" else "No eligible tracks"
+                        endPlayback(c, corrective = true)
                     } else {
                         playChoice(decision.roll.choice, correction = decision)
                         scheduleReactivePoll()
@@ -599,12 +681,18 @@ class AimpController(private val context: Context) {
         observeAudit()
         var restartedObservation = false
         if (next.state == PlaybackState.STATE_PLAYING && current != null && operation?.correctivePause != true) {
-            if (settings.finite && !passStarted) { passStarted = true; statistics.shuffle("pass_started") }
+            if (finiteCycle && !passStarted) { passStarted = true; statistics.shuffle("pass_started") }
             val op = operation
             val restarted = op != null && op.target == current.key && model.currentKey == current.key &&
                 (op.reactiveCorrection || (op.before.track?.key == current.key &&
                     op.before.position >= 3000 && next.position in 0..999))
-            model.confirmPlaying(current, restarted)
+            val rollover = finiteCycle && preview.nextCycle && preview.track?.key == current.key &&
+                (current.key != model.currentKey || restarted)
+            if (rollover) {
+                passCompleted = false
+                statistics.shuffle("pass_started")
+            }
+            model.confirmPlaying(current, restarted, rollover)
             restartedObservation = restarted
             if (model.queue != appQueue) saveQueue(model.queue)
         }
@@ -630,7 +718,7 @@ class AimpController(private val context: Context) {
             }
         }
         updatePreview("Playback/catalog observation")
-        if (settings.finite && !passCompleted && model.tracks.any(model::eligible) &&
+        if (finiteCycle && !passCompleted && model.tracks.any(model::eligible) &&
             model.tracks.filter(model::eligible).all { it.key in model.played }) {
             passCompleted = true; statistics.shuffle("pass_completed")
         }
@@ -667,7 +755,7 @@ class AimpController(private val context: Context) {
         if(!folder.busy) {
             val snapshot = Triple(folder.config, folder.files, folder.values)
             if (folder.error != null || snapshot != lastFolderSnapshot) acknowledge(folder.error ?: folder.status)
-            lastFolderSnapshot = snapshot; if(shareSettings && folder.config.root != sharedRoot) loadSharedSettings(automaticLoad = true) }
+            lastFolderSnapshot = snapshot; if(shareSettings && sharedSettingsRoot != sharedRoot) loadSharedSettings(automaticLoad = true) }
         if (folder.blocked) {
             reactive.reset(); handler.removeCallbacks(reactivePoll)
             handler.removeCallbacks(endTimer); scheduled = null; preview = Choice(null)
@@ -699,7 +787,8 @@ class AimpController(private val context: Context) {
 
     fun configure(value: Settings) = guarded {
         check(storageError == null) { "Saved settings could not be read; existing data is preserved" }
-        if (value == settings) { queueSharedSettingsSave(); return@guarded }
+        if (value == settings) return@guarded
+        val before = commonSettings()
         store.save(value)
         if (value.finite != settings.finite) {
             passCompleted = false
@@ -707,7 +796,8 @@ class AimpController(private val context: Context) {
             if (value.finite) statistics.shuffle("pass_started")
         }
         settings = value; model.configure(value, weights)
-        queueSharedSettingsSave()
+        if (!value.finite || remainingEligible > 0) playlistFinished = false
+        queueSharedSettingsSave(before)
         updatePreview(); scheduleTimer(); log("Settings changed: $value"); acknowledge("Shuffle rules saved")
     }
 
@@ -729,10 +819,10 @@ class AimpController(private val context: Context) {
         check(!pending && storageError == null && !folder.blocked)
         folder.export(copy)
     }
-    fun newPass() = guarded { model.newPass(); passCompleted = false; passStarted = settings.finite; if (settings.finite) statistics.shuffle("pass_started"); updatePreview(); scheduleTimer(); log("Started a new finite pass; current track counted"); acknowledge("New pass started") }
-    fun reroll() = guarded { if (!pending && preview.queueEntryId == null) { statistics.shuffle("reroll"); model.next(true); updatePreview("User reroll"); scheduleTimer(); acknowledge("Next choice rerolled") } }
-    fun smartNext() = guarded { if (!pending) playChoice(model.next()) }
-    fun smartPrevious() = guarded { if (!pending) model.previous()?.let { playChoice(it,userReplay=true) } }
+    fun newPass() = guarded { model.newPass(); playlistFinished = false; passCompleted = false; passStarted = finiteCycle; if (finiteCycle) statistics.shuffle("pass_started"); updatePreview(); scheduleTimer(); log("Started a new finite pass; current track counted"); acknowledge("New pass started") }
+    fun reroll() = guarded { if (!pending && aimpRepeat != 1 && preview.queueEntryId == null) { statistics.shuffle("reroll"); model.next(true); updatePreview("User reroll"); scheduleTimer(); acknowledge("Next choice rerolled") } }
+    fun smartNext() = guarded { if (!pending && aimpRepeat != 1) playChoice(model.next()) }
+    fun smartPrevious() = guarded { if (!pending && aimpRepeat != 1) model.previous()?.let { playChoice(it,userReplay=true) } }
     fun play(track: Track) = guarded { if (!pending) playChoice(Choice(track),userReplay=track.key==playback.track?.key, manualChoice = true) }
 
     fun playNotificationRoll(action: RollAction) = guarded {
@@ -744,7 +834,7 @@ class AimpController(private val context: Context) {
         playChoice(preview, notificationAction = action)
     }
 
-    private fun notificationActionsAvailable() = connected && !pending && preferences.notifyRoll &&
+    private fun notificationActionsAvailable() = connected && !pending && automatic && automaticPlaybackAllowed() && preferences.notifyRoll &&
         preferences.notificationVisibility.allows(playback.state) && storageError == null && !folder.blocked
 
     fun playNotificationPrevious(action: PreviousRollAction) = guarded {
@@ -798,7 +888,7 @@ class AimpController(private val context: Context) {
             }
             return
         }
-        if (pending) return
+        if (pending || (!manualChoice && aimpRepeat == 1)) return
         if (notificationAction != null && (!notificationActionsAvailable() || !preferences.notificationNext || !notificationAction.matches(notificationToken, rollSequence, preview))) {
             log("Notification roll #${notificationAction.sequence} cancelled after playback/catalog changed")
             return
@@ -808,7 +898,7 @@ class AimpController(private val context: Context) {
             log("Notification Previous cancelled after playback/catalog/history changed")
             return
         }
-        if (planned != null && !HandoffPolicy.valid(planned, timing(), model.choiceSequence, SystemClock.elapsedRealtime(), aimpShuffle)) {
+        if (planned != null && (!automaticPlaybackAllowed() || !HandoffPolicy.valid(planned, timing(), model.choiceSequence, SystemClock.elapsedRealtime(), aimpShuffle))) {
             log("Timed choice cancelled: source/timing changed during revalidation"); scheduleTimer(); return
         }
         val fresh = tracks.firstOrNull { it.key == target.key } ?: error("Queue changed; choose again")
@@ -863,6 +953,17 @@ class AimpController(private val context: Context) {
         if (play) c.transportControls.play() else c.transportControls.pause()
     }
 
+    private fun endPlayback(controller: MediaController, corrective: Boolean) {
+        if (playlistFinished && actions and PlaybackState.ACTION_STOP != 0L) {
+            begin("Stop", null, correctivePause = corrective)
+            controller.transportControls.stop()
+        } else {
+            check(supportsBasic(false)) { "AIMP does not advertise Pause" }
+            begin("Pause", null, correctivePause = corrective)
+            controller.transportControls.pause()
+        }
+    }
+
     fun supportsBasic(play: Boolean) = actions and (if (play) PlaybackState.ACTION_PLAY else PlaybackState.ACTION_PAUSE) != 0L
 
     private val timeout = Runnable {
@@ -892,6 +993,8 @@ class AimpController(private val context: Context) {
         preferenceStore.save(saved)
         preferences = saved
         log("USER saved timed automatic preference=$enabled")
+        model.newPass()
+        passStarted = false; passCompleted = false; playlistFinished = false
         if (!enabled) { disableAutomatic("Timed automatic mode is off"); return@guarded }
         automatic = true
         log("USER ENABLED weighted shuffle; reactive=${preferences.reactivePlayback}; lead=${preferences.leadMs}ms; CPU protection while playing; no queue insertion")
@@ -911,15 +1014,16 @@ class AimpController(private val context: Context) {
     private fun timing() = TimingSnapshot(playback.track?.key, playback.state, playback.position,
         playback.duration, playback.speed, playback.updatedAt)
 
-    private fun automaticPlaybackAllowed() = aimpShuffle == AimpShuffleMode.ON
+    private fun automaticPlaybackAllowed() = aimpShuffle == AimpShuffleMode.ON && (aimpRepeat == 0 || aimpRepeat == 2 || aimpRepeat == 3)
 
     private fun scheduleTimer() {
         handler.removeCallbacks(endTimer); scheduled = null
         sustainCpu()
         if (!automatic || !connected || !permission || storageError != null || pending || folder.blocked) return
+        if (playlistFinished) { automaticStatus = "Playlist completed"; return }
         if (!automaticPlaybackAllowed()) {
             reactive.reset(); handler.removeCallbacks(reactivePoll)
-            automaticStatus = if (aimpShuffle == AimpShuffleMode.OFF) "Waiting: turn Shuffle on in AIMP" else "Waiting for AIMP to report its shuffle mode"
+            automaticStatus = if (aimpShuffle == AimpShuffleMode.OFF) "Waiting: turn Shuffle on in AIMP" else if (aimpRepeat == 1) "AIMP is repeating the current track" else "Waiting for AIMP to report shuffle and repeat modes"
             return
         }
         run {
@@ -1005,12 +1109,13 @@ class AimpController(private val context: Context) {
                 log("TIMER fired roll=${planned.sequence}; elapsedLate=${SystemClock.elapsedRealtime() - planned.elapsedDeadline}ms; uptimeLate=${SystemClock.uptimeMillis() - planned.uptimeDeadline}ms")
                 val beforeHandoff = playback
                 read(rearm = false)
-                if (HandoffPolicy.valid(planned, timing(), model.choiceSequence, SystemClock.elapsedRealtime(), aimpShuffle)) {
+                if (!pending && automatic && automaticPlaybackAllowed() && HandoffPolicy.valid(planned, timing(), model.choiceSequence, SystemClock.elapsedRealtime(), aimpShuffle)) {
                     log("Timed deadline reached for ${planned.source}; captured roll=${planned.sequence}")
                     val choice = planned.choice
                     if (choice.track == null) {
-                        disableAutomatic("No eligible tracks / finite pass complete; requesting Pause at estimated end")
-                        basic(false, planned.source)
+                        playlistFinished = settings.finite && passCompleted
+                        automaticStatus = if (playlistFinished) "Playlist completed" else "No eligible tracks"
+                        native?.let { endPlayback(it, corrective = false) }
                     } else playChoice(choice, planned)
                 } else {
                     if (preferences.debugPlayback && !audit.active && automaticPlaybackAllowed() && PlaybackAudit.handoffDue(planned, playback, SystemClock.elapsedRealtime())) {
@@ -1038,7 +1143,7 @@ class AimpController(private val context: Context) {
         }
     }
 
-    val passCount get() = model.played.size
+    val passCount get() = tracks.filter(model::eligible).map { it.key }.distinct().count { it in model.played }
     fun savedEvents(): List<String> = journal.contents().lineSequence().filter(String::isNotBlank).toList()
     fun report(full: Boolean = false): String = buildString {
         appendLine("Diagnostic export: ${ZonedDateTime.now()}")

@@ -22,6 +22,22 @@ data class PortableSettings(val rules: Settings, val balance: Boolean, val balan
             val smart = SmartWeightOptions(b("smart"), n("strength"), n("limit"), b("skips"), b("completions"), b("replays"), b("volume"), if(v.containsKey("persist")) b("persist") else false).also { it.validate() }
             return PortableSettings(rules, b("balance"), strength, smart)
         }
+        fun applyPatch(values: MutableMap<String, Double>, patch: Map<String, Double>) {
+            val edits = patch.filterKeys { !it.contains('/') }
+            if (values.isEmpty()) {
+                val seed = patch.filterKeys { it.startsWith("seed/") }.mapKeys { it.key.removePrefix("seed/") }
+                values.putAll(decode(PortableWeights.write(seed)).values())
+            }
+            val canonical = decode(PortableWeights.write(values)).values()
+            for ((key, value) in edits) {
+                val current = canonical[key]
+                check(current == patch["base/$key"] || current == value) {
+                    "Shared setting changed on another device: $key"
+                }
+            }
+            values.putAll(edits)
+        }
+
         // Reuse the verified temporary-file/backup/rollback protocol with a separate filename.
         fun documents(source: WeightDocuments): WeightDocuments = object : WeightDocuments by source {
             private fun name(value: String) = value.replace(PortableWeights.FILENAME, FILENAME)

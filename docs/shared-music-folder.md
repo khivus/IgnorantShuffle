@@ -114,7 +114,7 @@ does not delete it; it remains available for local recovery.
 | --- | --- |
 | `IgnorantShuffle.statistics.<device-id>.tsv` | Each installation writes its own shard; everyone reads all shards. |
 | `IgnorantShuffle.weights.tsv` | One shared file: finish syncing before editing on a different device. |
-| `IgnorantShuffle.settings.tsv` | Optional explicit publish: choose one publishing device, or sync/reload before switching publishers. |
+| `IgnorantShuffle.settings.tsv` | Optional. Both apps load from the first music root and publish fields changed locally. Sync before editing the same setting on another device. |
 | AIMP profiles, app databases, preferences, caches and logs | Keep local, outside the synced music folder. |
 
 Do not synchronize or clone the Windows AIMP profile between the PC and laptop:
