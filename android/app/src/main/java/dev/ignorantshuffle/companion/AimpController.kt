@@ -430,7 +430,10 @@ class AimpController(private val context: Context) {
     fun refreshNotifications() {
         notificationsAllowed = notifications.allowed()
         debugNotificationsAllowed = if (preferences.debugPlayback) issueNotifications.allowed() else false
-        if (!connected || storageError != null || folder.blocked) {
+        if (aimpRepeat == 1) {
+            notifications.clear()
+            notificationStatus = "AIMP is repeating the current track"
+        } else if (!connected || storageError != null || folder.blocked) {
             notifications.clear()
             notificationStatus = if (preferences.notifyRoll) "Waiting for a connected AIMP session" else "Next-roll notifications are off"
         } else notificationStatus = notifications.render(preferences, preview, preview.track?.let(::weight) ?: 0.0,
@@ -638,7 +641,9 @@ class AimpController(private val context: Context) {
         if (!reactiveReady) {
             reactive.reset(); handler.removeCallbacks(reactivePoll)
         } else if (react && (!pending || reactive.correcting) &&
-            reactive.shouldObserve(preferences.reactivePlayback, current?.let(model::eligible))) {
+            reactive.shouldObserve(preferences.reactivePlayback, current?.let {
+                model.eligible(it) && (!finiteCycle || it.key == model.currentKey || it.key !in model.played)
+            })) {
             val target = reactive.roll?.choice?.track
             if (target != null && tracks.none { it.key == target.key }) {
                 log("REACTIVE cancelled: captured target removed from AIMP playlist")
@@ -834,7 +839,7 @@ class AimpController(private val context: Context) {
         playChoice(preview, notificationAction = action)
     }
 
-    private fun notificationActionsAvailable() = connected && !pending && automatic && automaticPlaybackAllowed() && preferences.notifyRoll &&
+    private fun notificationActionsAvailable() = connected && !pending && aimpRepeat != 1 && preferences.notifyRoll &&
         preferences.notificationVisibility.allows(playback.state) && storageError == null && !folder.blocked
 
     fun playNotificationPrevious(action: PreviousRollAction) = guarded {
@@ -1068,7 +1073,7 @@ class AimpController(private val context: Context) {
 
     // Poll only during settling, a bounded AIMP pause gap, or correction confirmation.
     private val reactivePoll = Runnable {
-        if (automatic && preferences.reactivePlayback && connected) guarded { read() }
+        if (automatic && connected && reactive.waiting) guarded { read() }
     }
 
     fun dismissDebugIssue() { debugIssue = null; issueNotifications.clear() }

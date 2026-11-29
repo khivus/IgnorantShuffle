@@ -266,10 +266,10 @@ private fun PlayerPage(m: AimpController, access: () -> Unit, openAimp: () -> Un
                 if (m.playbackMode.isNotEmpty()) Text(m.playbackMode, style = MaterialTheme.typography.bodySmall)
                 if (m.finiteCycle) Text("${m.passCount} played · ${m.remainingEligible} remaining", style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PlaybackActionButton(busy = m.pending, label = "Previous", onClick = m::smartPrevious, enabled = ready && m.canPrevious, modifier = Modifier.weight(1f))
-                    PlaybackActionButton(busy = m.pending, label = "Next", onClick = m::smartNext, enabled = ready && choice.track != null, modifier = Modifier.weight(1f))
+                    PlaybackActionButton(busy = m.pending, label = "Previous", onClick = m::smartPrevious, enabled = ready && m.aimpRepeat != 1 && m.canPrevious, modifier = Modifier.weight(1f))
+                    PlaybackActionButton(busy = m.pending, label = "Next", onClick = m::smartNext, enabled = ready && m.aimpRepeat != 1 && choice.track != null, modifier = Modifier.weight(1f))
                 }
-                TextButton(onClick = m::reroll, enabled = ready && choice.track != null && choice.queueEntryId == null) { Text("Reroll next choice") }
+                TextButton(onClick = m::reroll, enabled = ready && m.aimpRepeat != 1 && choice.track != null && choice.queueEntryId == null) { Text("Reroll next choice") }
             }
         }
         item {
