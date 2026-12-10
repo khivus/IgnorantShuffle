@@ -4,6 +4,11 @@ Local preview build history for the Android companion, newest first. See the
 [component changelog index](../../CHANGELOG.md) and [versioning policy](../versioning.md).
 These entries do not imply published GitHub releases.
 
+## 0.18.0 (versionCode 23)
+
+- Show active automatic shuffle blockers and relevant fixes on the Player.
+- Move the weighted shuffle switch from the Player to the left menu and Shuffle Rules.
+
 ## 0.17.0 (versionCode 22)
 
 - Follow AIMP repeat settings and show weighted playlist progress.
