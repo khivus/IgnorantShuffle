@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
     private var exportKind = "log"
     private var installAfterPermission = false
     private var batteryExempt by mutableStateOf(false)
+    private var aimpInstalled by mutableStateOf(false)
     private var showBatteryPrompt by mutableStateOf(false)
     private val installAccess = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (installAfterPermission) {
@@ -111,7 +112,7 @@ class MainActivity : ComponentActivity() {
                     { exportKind = "log"; export.launch(LogExport.filename()) },
                     { exportKind = "weights"; export.launch(PortableWeights.FILENAME) },
                     { import.launch(arrayOf("text/*", "application/octet-stream")) }, ::requestNotifications, ::chooseMusicFolder,
-                    batteryExempt, ::openBatterySettings, updates,
+                    batteryExempt, ::openBatterySettings, aimpInstalled, ::getAimp, updates,
                     { format -> exportKind = format; export.launch("ignorant-shuffle-statistics.$format") }, updates::prepareInstall, ::openUpdateRelease)
                 if (showBatteryPrompt) AlertDialog(
                     onDismissRequest = ::dismissBatteryPrompt,
@@ -144,6 +145,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onResume() {
         super.onResume()
+        aimpInstalled = runCatching { packageManager.getApplicationInfo("com.aimp.player", 0) }.isSuccess
         batteryExempt = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
         showBatteryPrompt = !batteryExempt && !getPreferences(MODE_PRIVATE).getBoolean("batterySetupShown", false)
         monitor.log("Activity resumed; batteryExempt=$batteryExempt")
@@ -186,6 +188,11 @@ class MainActivity : ComponentActivity() {
         val intent = packageManager.getLaunchIntentForPackage("com.aimp.player")
         if (intent == null) monitor.log("AIMP is not installed or has no launcher activity")
         else runCatching { startActivity(intent) }.onFailure { monitor.log("AIMP launch error: $it") }
+    }
+    private fun getAimp() {
+        val listing = Uri.parse("https://play.google.com/store/apps/details?id=com.aimp.player")
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, listing)) }
+            .onFailure { monitor.acknowledge("Open Google Play and search for AIMP") }
     }
     private fun copySummary() {
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Ignorant Shuffle", monitor.report().take(200_000)))

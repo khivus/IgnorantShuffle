@@ -1019,6 +1019,9 @@ class AimpController(private val context: Context) {
     private fun timing() = TimingSnapshot(playback.track?.key, playback.state, playback.position,
         playback.duration, playback.speed, playback.updatedAt)
 
+    internal fun hasTrackEndTiming() =
+        EndTiming.delayMillis(timing(), SystemClock.elapsedRealtime(), preferences.leadMs) != null
+
     private fun automaticPlaybackAllowed() = aimpShuffle == AimpShuffleMode.ON && (aimpRepeat == 0 || aimpRepeat == 2 || aimpRepeat == 3)
 
     private fun scheduleTimer() {

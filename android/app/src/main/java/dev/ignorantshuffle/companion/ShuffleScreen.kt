@@ -1,5 +1,6 @@
 package dev.ignorantshuffle.companion
 
+import android.media.session.PlaybackState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -75,9 +76,11 @@ private fun navigationIcon(page: String) = when(page) {
 @Composable
 internal fun ShuffleScreen(m: AimpController, settings: () -> Unit, openAimp: () -> Unit, copy: () -> Unit,
     exportLog: () -> Unit, exportWeights: () -> Unit, importWeights: () -> Unit, requestNotifications: () -> Unit,
-    chooseMusicFolder: () -> Unit, batteryExempt: Boolean, batterySettings: () -> Unit, updates: AppUpdates,
+    chooseMusicFolder: () -> Unit, batteryExempt: Boolean, batterySettings: () -> Unit,
+    aimpInstalled: Boolean, getAimp: () -> Unit, updates: AppUpdates,
     exportStatistics: (String) -> Unit, installUpdate: () -> Unit, openUpdateRelease: () -> Unit) {
-    val switching = m.switchingStatus()
+    val blockers = m.shuffleBlockers(aimpInstalled)
+    val switching = blockers.firstOrNull()?.status ?: if (m.pending) "Switching song" else "Auto shuffle ready"
     var page by rememberSaveable { mutableStateOf("Player") }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -119,10 +122,10 @@ internal fun ShuffleScreen(m: AimpController, settings: () -> Unit, openAimp: ()
                     if(updates.release != null) Text("Update available", style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                     Row(Modifier.semantics(mergeDescendants = true) {
-                        contentDescription = switching.title + ". " + switching.detail
+                        contentDescription = (listOf(switching) + blockers.map { it.title }).distinct().joinToString(". ")
                     }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(Modifier.size(8.dp).background(if(switching.ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error, CircleShape))
-                        Text(switching.title, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        Box(Modifier.size(8.dp).background(if(blockers.isEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error, CircleShape))
+                        Text(switching, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                     }
                 }
             })
@@ -147,7 +150,21 @@ internal fun ShuffleScreen(m: AimpController, settings: () -> Unit, openAimp: ()
                 }
                 Box(Modifier.weight(1f)) { pageState.SaveableStateProvider(page) {
                     when (page) {
-                        "Player" -> PlayerPage(m, settings, openAimp, batteryExempt, batterySettings) { editing = it }
+                        "Player" -> PlayerPage(m, blockers, aimpInstalled, batteryExempt, openAimp,
+                            fixIssue = { fix ->
+                                when (fix) {
+                                    ShuffleFix.INSTALL_AIMP -> getAimp()
+                                    ShuffleFix.OPEN_AIMP -> openAimp()
+                                    ShuffleFix.REFRESH -> m.refresh()
+                                    ShuffleFix.NOTIFICATION_ACCESS -> settings()
+                                    ShuffleFix.ENABLE_SHUFFLE -> m.changeAutomatic(true)
+                                    ShuffleFix.MUSIC_FOLDERS -> page = "Music folders"
+                                    ShuffleFix.SHUFFLE_RULES -> page = "Shuffle rules"
+                                    ShuffleFix.START_PASS -> m.newPass()
+                                    ShuffleFix.DIAGNOSTICS -> page = "Diagnostics"
+                                    ShuffleFix.BATTERY_SETTINGS -> batterySettings()
+                                }
+                            }, edit = { editing = it })
                         "Playlist" -> PlaylistPage(m) { editing = it }
                         "Queue" -> QueuePage(m)
                         "Statistics" -> StatisticsPage(m, exportStatistics)
@@ -207,43 +224,87 @@ private fun Intro(title: String, subtitle: String) {
     }
 }
 
-private data class SwitchingStatus(val title: String, val detail: String, val ready: Boolean = false)
-
-private fun AimpController.switchingStatus(): SwitchingStatus = when {
-    !permission -> SwitchingStatus("Won’t switch songs", "Notification access is missing. Grant access to connect to AIMP.")
-    !connected -> SwitchingStatus("Disconnected", "Won’t change songs automatically. Start music in AIMP to connect.")
-    aimpRepeat == 1 -> SwitchingStatus("Repeat Track", "AIMP is repeating the current track.")
-    cycleFinished -> SwitchingStatus("Playlist completed", "Every eligible track in this pass has played.")
-    !automatic && aimpShuffle == AimpShuffleMode.OFF -> SwitchingStatus("Won’t switch songs", "Automatic shuffle and AIMP shuffle are off. Enable both for automatic song changes.")
-    !automatic -> SwitchingStatus("Won’t switch songs", "Automatic shuffle is off. Enable it in Player for automatic song changes.")
-    aimpShuffle == AimpShuffleMode.OFF -> SwitchingStatus("Won’t switch songs", "AIMP shuffle is off. Turn Shuffle on in AIMP for automatic song changes.")
-    aimpShuffle != AimpShuffleMode.ON -> SwitchingStatus("Waiting for AIMP", "Won’t change songs automatically until AIMP reports that Shuffle is on.")
-    aimpRepeat !in 0..3 -> SwitchingStatus("Waiting for AIMP", "Waiting for AIMP to report its repeat mode.")
-    storageError != null || folder.blocked -> SwitchingStatus("Won’t switch songs", "Settings or music-folder weights are loading or unavailable. Restore access to resume automatic song changes.")
-    pending -> SwitchingStatus("Switching song", "Automatic shuffle and AIMP shuffle are on. Waiting for AIMP to confirm playback.", true)
-    playback.state != 3 -> SwitchingStatus("Waiting for playback", "Automatic shuffle and AIMP shuffle are on. Start playback in AIMP to resume automatic song changes.")
-    playback.track == null -> SwitchingStatus("Waiting for track", "Won’t change songs automatically until the playing track is available in AIMP’s playlist.")
-    preview.track == null -> SwitchingStatus("No next song", "No eligible next song or the finite pass is complete. Automatic shuffle cannot select another song.")
-    else -> SwitchingStatus("Auto shuffle ready", "Automatic shuffle and AIMP shuffle are on. Songs will change automatically.", true)
-}
+private fun AimpController.shuffleBlockers(aimpInstalled: Boolean) = ShuffleAvailability(
+    aimpInstalled = aimpInstalled,
+    notificationAccess = permission,
+    connected = connected,
+    automatic = automatic,
+    automaticRequested = preferences.automatic,
+    storageError = storageError != null,
+    folderError = folder.error != null,
+    folderBusy = folder.busy,
+    aimpShuffle = aimpShuffle,
+    aimpRepeat = aimpRepeat,
+    cycleFinished = cycleFinished,
+    pending = pending,
+    playing = playback.state == PlaybackState.STATE_PLAYING,
+    currentTrack = playback.track != null,
+    nextTrack = preview.track != null,
+    timingAvailable = hasTrackEndTiming()
+).blockers()
 
 private fun AimpController.ready() = connected && !pending && storageError == null && !folder.blocked
 private val pagePadding get() = PaddingValues(16.dp)
 
 @Composable
-private fun PlayerPage(m: AimpController, access: () -> Unit, openAimp: () -> Unit,
-    batteryExempt: Boolean, batterySettings: () -> Unit, edit: (Track) -> Unit) {
-    val ready = m.ready()
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = pagePadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        if (!m.connected || !m.permission) item {
-            Section("Connect to AIMP") {
-                Text(m.status)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!m.permission) ActionButton(onClick = access) { Text("Notification access") }
-                    ActionButton(onClick = openAimp) { Text("Open AIMP") }
-                }
+private fun ShuffleTroubleshooting(m: AimpController, blockers: List<ShuffleBlocker>, batteryExempt: Boolean,
+    fixIssue: (ShuffleFix) -> Unit) {
+    val fixes = buildSet {
+        blockers.forEach { addAll(it.fixes) }
+        if (ShuffleBlocker.PASS_COMPLETE in blockers && m.finiteCycle) add(ShuffleFix.START_PASS)
+        if (!batteryExempt) add(ShuffleFix.BATTERY_SETTINGS)
+    }
+    Section("Automatic shuffle needs attention") {
+        blockers.forEach { blocker ->
+            val detail = when (blocker) {
+                ShuffleBlocker.AIMP_MISSING -> "Install AIMP, then start playing a track."
+                ShuffleBlocker.NOTIFICATION_ACCESS -> "Allow IgnorantShuffle to read AIMP’s playback session in Android settings."
+                ShuffleBlocker.DISCONNECTED -> "Start music in AIMP, then refresh the connection if needed."
+                ShuffleBlocker.SHUFFLE_DISABLED -> null
+                ShuffleBlocker.SHUFFLE_STOPPED -> m.automaticStatus
+                ShuffleBlocker.STORAGE_ERROR -> m.storageError
+                ShuffleBlocker.FOLDER_ERROR -> m.folder.error
+                ShuffleBlocker.FOLDER_LOADING -> m.folder.status.takeUnless { it == blocker.title }
+                ShuffleBlocker.REPEAT_TRACK -> "Turn off Repeat Track in AIMP to let the playlist advance."
+                ShuffleBlocker.AIMP_SHUFFLE_OFF -> "Turn on Shuffle in AIMP."
+                ShuffleBlocker.AIMP_MODE_UNKNOWN -> "Waiting for AIMP to report Shuffle and Repeat."
+                ShuffleBlocker.PASS_COMPLETE -> "Every eligible track in this pass has played."
+                ShuffleBlocker.PLAYBACK_STOPPED -> "Start or resume playback in AIMP."
+                ShuffleBlocker.TRACK_UNAVAILABLE -> "Play a track from the active AIMP playlist."
+                ShuffleBlocker.NO_ELIGIBLE_TRACK -> "Check the playlist and minimum weight in Shuffle rules."
+                ShuffleBlocker.TIMING_UNAVAILABLE -> if (m.preferences.reactivePlayback)
+                    "AIMP hasn’t reported usable timing for a track-end switch. Early-skip correction can still run."
+                    else "AIMP hasn’t reported usable timing for the current track."
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(blocker.title, style = MaterialTheme.typography.titleSmall)
+                detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
         }
+        if (!batteryExempt) {
+            Text("Battery optimization is on. Android may delay switching while the screen is off.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (fixes.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            fixes.forEach { fix ->
+                val enabled = when (fix) {
+                    ShuffleFix.ENABLE_SHUFFLE -> m.permission && m.ready()
+                    ShuffleFix.REFRESH, ShuffleFix.START_PASS -> !m.pending
+                    else -> true
+                }
+                TextButton(onClick = { fixIssue(fix) }, enabled = enabled) { Text(fix.label) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerPage(m: AimpController, blockers: List<ShuffleBlocker>, aimpInstalled: Boolean,
+    batteryExempt: Boolean, openAimp: () -> Unit, fixIssue: (ShuffleFix) -> Unit, edit: (Track) -> Unit) {
+    val ready = m.ready()
+    val showOpenAimp = aimpInstalled && blockers.none { ShuffleFix.OPEN_AIMP in it.fixes }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = pagePadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (blockers.isNotEmpty()) item { ShuffleTroubleshooting(m, blockers, batteryExempt, fixIssue) }
         item {
             Section("NOW PLAYING") {
                 Text(m.playback.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -276,15 +337,12 @@ private fun PlayerPage(m: AimpController, access: () -> Unit, openAimp: () -> Un
                 TextButton(onClick = m::reroll, enabled = ready && m.aimpRepeat != 1 && choice.track != null && choice.queueEntryId == null) { Text("Reroll next choice") }
             }
         }
-        item {
+        if (m.result.isNotEmpty() || showOpenAimp) item {
             if (m.result.isNotEmpty()) {
                 Text(m.result, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
             }
-            m.storageError?.let { Text("Saved data/native error: $it", color = MaterialTheme.colorScheme.error) }
-            if (m.folder.blocked) Text(m.folder.error ?: m.folder.status, color = MaterialTheme.colorScheme.error)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionButton(onClick = openAimp, modifier = Modifier.weight(1f)) { Text("Open AIMP") }
-                if (!m.connected) ActionButton(onClick = m::refresh, enabled = !m.pending, modifier = Modifier.weight(1f)) { Text("Refresh connection") }
+            if (showOpenAimp) {
+                ActionButton(onClick = openAimp, modifier = Modifier.fillMaxWidth()) { Text("Open AIMP") }
             }
         }
     }
