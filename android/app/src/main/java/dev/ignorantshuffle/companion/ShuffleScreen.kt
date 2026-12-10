@@ -1,6 +1,5 @@
 package dev.ignorantshuffle.companion
 
-import android.media.session.PlaybackState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -150,7 +149,7 @@ internal fun ShuffleScreen(m: AimpController, settings: () -> Unit, openAimp: ()
                 }
                 Box(Modifier.weight(1f)) { pageState.SaveableStateProvider(page) {
                     when (page) {
-                        "Player" -> PlayerPage(m, blockers, aimpInstalled, batteryExempt, openAimp,
+                        "Player" -> PlayerPage(m, blockers, batteryExempt,
                             fixIssue = { fix ->
                                 when (fix) {
                                     ShuffleFix.INSTALL_AIMP -> getAimp()
@@ -237,7 +236,7 @@ private fun AimpController.shuffleBlockers(aimpInstalled: Boolean) = ShuffleAvai
     aimpRepeat = aimpRepeat,
     cycleFinished = cycleFinished,
     pending = pending,
-    playing = playback.state == PlaybackState.STATE_PLAYING,
+    playbackState = playback.state,
     currentTrack = playback.track != null,
     nextTrack = preview.track != null,
     timingAvailable = hasTrackEndTiming()
@@ -299,10 +298,9 @@ private fun ShuffleTroubleshooting(m: AimpController, blockers: List<ShuffleBloc
 }
 
 @Composable
-private fun PlayerPage(m: AimpController, blockers: List<ShuffleBlocker>, aimpInstalled: Boolean,
-    batteryExempt: Boolean, openAimp: () -> Unit, fixIssue: (ShuffleFix) -> Unit, edit: (Track) -> Unit) {
+private fun PlayerPage(m: AimpController, blockers: List<ShuffleBlocker>,
+    batteryExempt: Boolean, fixIssue: (ShuffleFix) -> Unit, edit: (Track) -> Unit) {
     val ready = m.ready()
-    val showOpenAimp = aimpInstalled && blockers.none { ShuffleFix.OPEN_AIMP in it.fixes }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = pagePadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (blockers.isNotEmpty()) item { ShuffleTroubleshooting(m, blockers, batteryExempt, fixIssue) }
         item {
@@ -337,13 +335,8 @@ private fun PlayerPage(m: AimpController, blockers: List<ShuffleBlocker>, aimpIn
                 TextButton(onClick = m::reroll, enabled = ready && m.aimpRepeat != 1 && choice.track != null && choice.queueEntryId == null) { Text("Reroll next choice") }
             }
         }
-        if (m.result.isNotEmpty() || showOpenAimp) item {
-            if (m.result.isNotEmpty()) {
-                Text(m.result, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
-            }
-            if (showOpenAimp) {
-                ActionButton(onClick = openAimp, modifier = Modifier.fillMaxWidth()) { Text("Open AIMP") }
-            }
+        m.visibleResult?.let { result ->
+            item { Text(result, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp)) }
         }
     }
 }
@@ -619,9 +612,9 @@ private fun ShufflePage(m: AimpController, chooseMusicFolder: () -> Unit, import
                     "When the pass completes or no eligible tracks remain, Pause is requested at the estimated end, or after an early AIMP skip. Rejected fragments do not count toward history or the pass."
                     else "Weighted shuffle requests Pause at the estimated end when the pass completes or no eligible tracks remain.")
             }
-            if (m.result.isNotEmpty()) {
+            m.visibleResult?.let { result ->
                 Spacer(Modifier.height(8.dp))
-                Text(m.result, style = MaterialTheme.typography.bodySmall)
+                Text(result, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -712,7 +705,7 @@ private fun ThemePage(m: AimpController) {
 private fun DiagnosticsPage(m: AimpController, permission: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = pagePadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { Section("Playback & logging") {
-        Toggle("Playback debug mode", "Check selected tracks against actual playback; warn here and by notification", m.preferences.debugPlayback,
+        Toggle("Playback debug mode", "Show playback confirmations and report mismatches on screen and by notification.", m.preferences.debugPlayback,
             onChange = {
                 m.changePreferences(m.preferences.copy(debugPlayback = it))
                 if (it && !m.debugNotificationsAllowed) permission()

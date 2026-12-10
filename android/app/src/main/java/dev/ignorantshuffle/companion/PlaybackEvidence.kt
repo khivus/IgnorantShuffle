@@ -5,6 +5,11 @@ data class Playback(val state: Int = 0, val title: String = "No track", val arti
     val track: Track? = null)
 
 object PlaybackEvidence {
+    internal fun isConfirmation(message: String): Boolean = message.startsWith("OBSERVED:")
+
+    internal fun visibleResult(message: String, debugPlayback: Boolean): String? =
+        message.takeIf { it.isNotEmpty() && (debugPlayback || !isConfirmation(it)) }
+
     fun confirmed(label: String, target: String?, before: Playback, now: Playback): Boolean = when (label) {
         "Play" -> before.state != 3 && now.state == 3
         "Stop" -> before.state != 1 && now.state == 1

@@ -1,5 +1,6 @@
 package dev.ignorantshuffle.companion
 
+import android.media.session.PlaybackState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,7 +19,7 @@ class ShuffleAvailabilityTest {
         aimpRepeat = 0,
         cycleFinished = false,
         pending = false,
-        playing = true,
+        playbackState = PlaybackState.STATE_PLAYING,
         currentTrack = true,
         nextTrack = true,
         timingAvailable = true
@@ -26,14 +27,23 @@ class ShuffleAvailabilityTest {
 
     @Test fun readyAndPendingHandoffsHaveNoBlockers() {
         assertTrue(ready.blockers().isEmpty())
-        assertTrue(ready.copy(pending = true, playing = false, currentTrack = false,
+        assertTrue(ready.copy(pending = true, playbackState = PlaybackState.STATE_PAUSED, currentTrack = false,
             nextTrack = false, timingAvailable = false).blockers().isEmpty())
+    }
+
+    @Test fun pausingDoesNotAddABlockerOrHideOtherBlockers() {
+        val paused = ready.copy(playbackState = PlaybackState.STATE_PAUSED, timingAvailable = false)
+        assertTrue(paused.blockers().isEmpty())
+        assertEquals(listOf(ShuffleBlocker.AIMP_SHUFFLE_OFF),
+            paused.copy(aimpShuffle = AimpShuffleMode.OFF).blockers())
+        assertEquals(listOf(ShuffleBlocker.PLAYBACK_STOPPED),
+            paused.copy(playbackState = PlaybackState.STATE_STOPPED).blockers())
     }
 
     @Test fun missingAimpAndPermissionAppearTogetherWithoutGuessingPlaybackState() {
         val state = ready.copy(aimpInstalled = false, notificationAccess = false, connected = false,
             automatic = false, automaticRequested = false, aimpShuffle = AimpShuffleMode.UNKNOWN,
-            aimpRepeat = -1, playing = false, currentTrack = false, nextTrack = false)
+            aimpRepeat = -1, playbackState = PlaybackState.STATE_NONE, currentTrack = false, nextTrack = false)
         assertEquals(listOf(ShuffleBlocker.AIMP_MISSING, ShuffleBlocker.NOTIFICATION_ACCESS,
             ShuffleBlocker.SHUFFLE_DISABLED), state.blockers())
         assertEquals(listOf(ShuffleBlocker.DISCONNECTED, ShuffleBlocker.SHUFFLE_DISABLED),
@@ -59,7 +69,7 @@ class ShuffleAvailabilityTest {
 
     @Test fun completedPassExplainsTheExpectedStop() {
         assertEquals(listOf(ShuffleBlocker.PASS_COMPLETE),
-            ready.copy(cycleFinished = true, playing = false, nextTrack = false).blockers())
+            ready.copy(cycleFinished = true, playbackState = PlaybackState.STATE_PAUSED, nextTrack = false).blockers())
     }
 
     @Test fun missingTimingAndMissingNextTrackHaveDifferentReasons() {

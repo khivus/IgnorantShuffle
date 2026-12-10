@@ -1,5 +1,7 @@
 package dev.ignorantshuffle.companion
 
+import android.media.session.PlaybackState
+
 internal enum class ShuffleFix(val label: String) {
     INSTALL_AIMP("Get AIMP"),
     OPEN_AIMP("Open AIMP"),
@@ -45,7 +47,7 @@ internal data class ShuffleAvailability(
     val aimpRepeat: Int,
     val cycleFinished: Boolean,
     val pending: Boolean,
-    val playing: Boolean,
+    val playbackState: Int,
     val currentTrack: Boolean,
     val nextTrack: Boolean,
     val timingAvailable: Boolean
@@ -66,8 +68,9 @@ internal data class ShuffleAvailability(
         if (aimpShuffle == AimpShuffleMode.UNKNOWN || aimpRepeat !in 0..3) add(ShuffleBlocker.AIMP_MODE_UNKNOWN)
         if (cycleFinished) add(ShuffleBlocker.PASS_COMPLETE)
         if (pending || cycleFinished) return@buildList
-        if (!playing) add(ShuffleBlocker.PLAYBACK_STOPPED)
-        else if (!currentTrack) add(ShuffleBlocker.TRACK_UNAVAILABLE)
+        val playing = playbackState == PlaybackState.STATE_PLAYING
+        if (!playing && playbackState != PlaybackState.STATE_PAUSED) add(ShuffleBlocker.PLAYBACK_STOPPED)
+        if (playing && !currentTrack) add(ShuffleBlocker.TRACK_UNAVAILABLE)
         if (currentTrack && !storageError && !folderBusy && !folderError && !nextTrack) add(ShuffleBlocker.NO_ELIGIBLE_TRACK)
         if (playing && currentTrack && nextTrack && !timingAvailable) add(ShuffleBlocker.TIMING_UNAVAILABLE)
     }

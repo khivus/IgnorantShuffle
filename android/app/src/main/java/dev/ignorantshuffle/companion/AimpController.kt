@@ -127,6 +127,7 @@ class AimpController(private val context: Context) {
     var canPrevious by mutableStateOf(false); private set
     var pending by mutableStateOf(false); private set
     var result by mutableStateOf(""); private set
+    internal val visibleResult get() = PlaybackEvidence.visibleResult(result, preferences.debugPlayback)
     var storageError by mutableStateOf<String?>(null); private set
     var events by mutableStateOf(emptyList<String>()); private set
     var appQueue by mutableStateOf(emptyList<QueueEntry>()); private set
@@ -987,8 +988,10 @@ class AimpController(private val context: Context) {
     }
     private fun finish(message: String) {
         handler.removeCallbacks(timeout); operation = null; pending = false; model.cancelRequest()
-        result = message; if (!message.startsWith("OBSERVED:") || preferences.debugPlayback) acknowledge(message); log("RESULT $message")
-        if (!message.startsWith("OBSERVED:")) disableAutomatic("Timed mode stopped after unconfirmed command")
+        result = message
+        visibleResult?.let(::acknowledge)
+        log("RESULT $message")
+        if (!PlaybackEvidence.isConfirmation(message)) disableAutomatic("Timed mode stopped after unconfirmed command")
         refreshNotifications()
     }
 

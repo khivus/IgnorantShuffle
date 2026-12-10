@@ -7,6 +7,16 @@ class PlaybackEvidenceTest {
     private val a = Track(1, "a", null, "A", "Artist")
     private val b = Track(2, "b", null, "B", "Artist")
     private val before = Playback(state = 3, position = 5000, track = a)
+
+    @Test fun onlyDebugModeShowsSuccessfulPlaybackConfirmations() {
+        val confirmation = "OBSERVED: Play B matched subsequent playback"
+        val failure = "INCONCLUSIVE: AIMP did not confirm playback"
+        assertNull(PlaybackEvidence.visibleResult(confirmation, debugPlayback = false))
+        assertEquals(confirmation, PlaybackEvidence.visibleResult(confirmation, debugPlayback = true))
+        assertEquals(failure, PlaybackEvidence.visibleResult(failure, debugPlayback = false))
+        assertNull(PlaybackEvidence.visibleResult("", debugPlayback = true))
+    }
+
     @Test fun dispatchWithoutStateChangeIsNotConfirmation() {
         assertFalse(PlaybackEvidence.confirmed("Play B", b.key, before, before))
     }
