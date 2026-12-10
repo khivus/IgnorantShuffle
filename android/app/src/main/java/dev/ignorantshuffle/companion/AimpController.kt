@@ -126,7 +126,7 @@ class AimpController(private val context: Context) {
     var preview by mutableStateOf(Choice(null)); private set
     var canPrevious by mutableStateOf(false); private set
     var pending by mutableStateOf(false); private set
-    var result by mutableStateOf("Ready"); private set
+    var result by mutableStateOf(""); private set
     var storageError by mutableStateOf<String?>(null); private set
     var events by mutableStateOf(emptyList<String>()); private set
     var appQueue by mutableStateOf(emptyList<QueueEntry>()); private set

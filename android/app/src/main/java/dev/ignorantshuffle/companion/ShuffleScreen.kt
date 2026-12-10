@@ -277,7 +277,9 @@ private fun PlayerPage(m: AimpController, access: () -> Unit, openAimp: () -> Un
             }
         }
         item {
-            Text(m.result, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
+            if (m.result.isNotEmpty()) {
+                Text(m.result, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
+            }
             m.storageError?.let { Text("Saved data/native error: $it", color = MaterialTheme.colorScheme.error) }
             if (m.folder.blocked) Text(m.folder.error ?: m.folder.status, color = MaterialTheme.colorScheme.error)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -559,7 +561,10 @@ private fun ShufflePage(m: AimpController, chooseMusicFolder: () -> Unit, import
                     "When the pass completes or no eligible tracks remain, Pause is requested at the estimated end, or after an early AIMP skip. Rejected fragments do not count toward history or the pass."
                     else "Weighted shuffle requests Pause at the estimated end when the pass completes or no eligible tracks remain.")
             }
-            Spacer(Modifier.height(8.dp)); Text(m.result, style = MaterialTheme.typography.bodySmall)
+            if (m.result.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(m.result, style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
     m.folder.config.roots.firstOrNull { it.uri == removingRoot }?.let { root ->
