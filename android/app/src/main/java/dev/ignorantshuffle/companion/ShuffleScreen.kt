@@ -90,6 +90,10 @@ internal fun ShuffleScreen(m: AimpController, settings: () -> Unit, openAimp: ()
         ModalDrawerSheet {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {
                 Text("IgnorantShuffle", Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge)
+                Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    WeightedShuffleToggle(m, "Requires AIMP Shuffle")
+                }
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 categoryPages.forEach { (category, pages) ->
                     if(category != "Listen") HorizontalDivider(Modifier.padding(vertical = 12.dp))
                     Text(category, Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { heading() },
@@ -273,19 +277,6 @@ private fun PlayerPage(m: AimpController, access: () -> Unit, openAimp: () -> Un
             }
         }
         item {
-            Section {
-                Toggle("Enable weighted shuffle", if (m.preferences.reactivePlayback)
-                    "Combined: switch ${m.preferences.leadMs} ms before track end and correct early AIMP skips after ${m.preferences.correctionDelayMs} ms while AIMP Shuffle is on."
-                    else "Automatically play the weighted choice ${m.preferences.leadMs} ms before track end while AIMP Shuffle is on.", m.automatic,
-                    enabled = m.automatic || ready, onChange = m::changeAutomatic)
-                Text(m.automaticStatus, style = MaterialTheme.typography.bodySmall)
-                Text(if (m.preferences.reactivePlayback)
-                    "AIMP Next and headset skips are corrected too. To keep a specific track, select it again within 5 seconds after correction. CPU protection uses more battery."
-                    else "CPU protection supports screen-off timing and uses more battery. It releases on pause, disable or disconnect. Early skips keep AIMP's order for eligible songs; songs below the minimum are corrected.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        item {
             Text(m.result, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
             m.storageError?.let { Text("Saved data/native error: $it", color = MaterialTheme.colorScheme.error) }
             if (m.folder.blocked) Text(m.folder.error ?: m.folder.status, color = MaterialTheme.colorScheme.error)
@@ -363,10 +354,22 @@ private fun ShufflePage(m: AimpController, chooseMusicFolder: () -> Unit, import
     var removingRoot by rememberSaveable { mutableStateOf<String?>(null) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = pagePadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { Intro(group, when (group) {
-            "Shuffle rules" -> "Listening balance and Smart weights apply immediately. Weights, cooldown and Play Playlist Once require Apply shuffle settings."
+            "Shuffle rules" -> "Weighted shuffle, Listening balance and Smart weights apply immediately. Weights, cooldown and Play Playlist Once require Apply shuffle settings."
             "Playback" -> "Combined switching applies immediately. Timing fields and presets require their Apply button."
             else -> "Changes are saved when you use each action."
         }) }
+        if (group == "Shuffle rules") item {
+            Section {
+                WeightedShuffleToggle(m, if (m.preferences.reactivePlayback)
+                    "Combined: switch ${m.preferences.leadMs} ms before track end and correct early AIMP skips after ${m.preferences.correctionDelayMs} ms while AIMP Shuffle is on."
+                    else "Automatically play the weighted choice ${m.preferences.leadMs} ms before track end while AIMP Shuffle is on.")
+                Text(m.automaticStatus, style = MaterialTheme.typography.bodySmall)
+                Text(if (m.preferences.reactivePlayback)
+                    "AIMP Next and headset skips are corrected too. To keep a specific track, select it again within 5 seconds after correction. CPU protection uses more battery."
+                    else "CPU protection supports screen-off timing and uses more battery. It releases on pause, disable or disconnect. Early skips keep AIMP's order for eligible songs; songs below the minimum are corrected.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         if (group == "Music folders") item {
             Section("Shared settings") {
                 Toggle("Share settings between devices", "Off by default. Sync the settings file with your music. Rules and learning options are saved to the shared file automatically. Appearance, permissions and playback controls are saved on this device.", m.shareSettings, onChange = m::changeSharedSettings)
@@ -715,6 +718,12 @@ private fun LogsPage(m: AimpController, copy: () -> Unit, export: () -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun WeightedShuffleToggle(m: AimpController, detail: String) {
+    Toggle("Enable weighted shuffle", detail, m.automatic,
+        enabled = m.automatic || m.ready(), onChange = m::changeAutomatic)
 }
 
 @Composable
