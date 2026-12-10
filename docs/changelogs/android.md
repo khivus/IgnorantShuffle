@@ -4,6 +4,11 @@ Local preview build history for the Android companion, newest first. See the
 [component changelog index](../../CHANGELOG.md) and [versioning policy](../versioning.md).
 These entries do not imply published GitHub releases.
 
+## 0.18.1 (versionCode 24)
+
+- Keep the Player layout stable when AIMP is paused and remove the bottom Open AIMP shortcut.
+- Show successful playback confirmations only in Playback debug mode.
+
 ## 0.18.0 (versionCode 23)
 
 - Show active automatic shuffle blockers and relevant fixes on the Player.
