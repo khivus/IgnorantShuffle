@@ -55,6 +55,41 @@ class PortableWeightsTest {
         assertEquals(other.path, LibraryMatcher(listOf(file, other)).match(track.copy(uri = other.uri), emptyMap()).path)
     }
 
+    @Test fun reusedMediaIdResolvesByLocationAndSelectsTheRightRow() {
+        val one = file.copy(uri = "content://com.android.externalstorage.documents/tree/primary%3AMusic/document/primary%3AMusic%2FAlbum%2FSong.flac")
+        val two = file.copy(path = "Live/Song.flac", uri = one.uri.replace("Album", "Live"))
+        val matcher = LibraryMatcher(listOf(one, two))
+        val queue = distinguishTracks(listOf(track.copy(uri = "file:///storage/emulated/0/Music/Album/Song.flac"),
+            track.copy(queueId = 8, uri = two.uri)))
+        assertNotEquals(queue.first().key, queue.last().key)
+        assertEquals(listOf(one.path, two.path), queue.map { matcher.match(it, emptyMap()).path })
+        val alone = distinguishTracks(listOf(track.copy(uri = two.uri))).single()
+        assertEquals(queue.last().linkKey, alone.linkKey)
+        assertEquals(two.path, matcher.match(alone, mapOf(queue.last().linkKey to two.id)).path)
+        assertEquals(queue.last(), observedTrack(queue, 8, track.mediaId, null, track.title))
+        assertEquals(queue.last(), observedTrack(queue, null, track.mediaId, two.uri, track.title))
+        assertNull(observedTrack(queue, null, track.mediaId, null, track.title))
+    }
+    @Test fun sizeNarrowsMatchingTagsWithoutGuessingOnTiesOrUnknownSizes() {
+        val one = file.copy(bytes = 5_000_000_000L)
+        val two = file.copy(path = "Live/Song.flac", uri = "content://real-file/2", bytes = 42)
+        val queue = distinguishTracks(listOf(track.copy(bytes = one.bytes), track.copy(queueId = 8, bytes = two.bytes)))
+        assertNotEquals(queue.first().key, queue.last().key)
+        val matcher = LibraryMatcher(listOf(one, two))
+        assertEquals(listOf(one.path, two.path), queue.map { matcher.match(it, emptyMap()).path })
+        for (size in listOf(null, one.bytes)) {
+            assertNull(LibraryMatcher(listOf(one, two.copy(bytes = size))).match(queue.first(), emptyMap()).path)
+        }
+    }
+    @Test fun opaqueRowsCanBeLinkedSeparately() {
+        val queue = distinguishTracks(listOf(track, track.copy(queueId = 8)))
+        assertTrue(queue.all { it.sessionOnly })
+        val other = file.copy(path = "Other/Song.flac")
+        val links = mapOf(queue.first().key to file.id, queue.last().key to other.id)
+        val matcher = LibraryMatcher(listOf(file, other))
+        assertEquals(listOf(file.path, other.path), queue.map { matcher.match(it, links).path })
+    }
+
     private class Documents : WeightDocuments {
         data class Entry(var name: String, var text: String)
         val entries = linkedMapOf<String, Entry>()

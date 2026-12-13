@@ -356,7 +356,8 @@ class AimpController(private val context: Context) {
         val entry = value.removeAt(index); value.add(target, entry); saveQueue(value); acknowledge("Moved ${entry.title} to [${target + 1}]")
     }
     private fun saveQueue(value: List<QueueEntry>) {
-        queueStore.edit().putString("entries", QueueEntry.encode(value)).apply()
+        val temporary = tracks.filter { it.sessionOnly }.mapTo(hashSetOf()) { it.key }
+        queueStore.edit().putString("entries", QueueEntry.encode(value.filterNot { it.key in temporary })).apply()
         appQueue = value; model.setQueue(value)
         if (connected) { updatePreview("App queue changed"); scheduleTimer() }
     }
@@ -542,6 +543,7 @@ class AimpController(private val context: Context) {
         native = null; callback = null; connected = false; actions = 0
         // Disconnect cancels work, not the user's saved on/off choice.
         automatic = preferences.automatic
+        forgetTemporaryRows()
         cooldownListening.disconnect(); model.disconnect(); tracks = emptyList(); playback = Playback(); preview = Choice(null); canPrevious = false
         status = reason
         notifications.clear()
@@ -563,12 +565,24 @@ class AimpController(private val context: Context) {
     private data class SessionSnapshot(val mode: AimpShuffleMode, val repeat: Int, val state: PlaybackState?,
         val metadata: MediaMetadata?, val queue: List<Track>, val audioInfo: MediaController.PlaybackInfo?)
 
+    private fun forgetTemporaryRows() {
+        folder.forgetTemporaryLinks()
+        val temporary = tracks.filter { it.sessionOnly }.mapTo(hashSetOf()) { it.key }
+        if (temporary.isNotEmpty()) {
+            appQueue = appQueue.filterNot { it.key in temporary }
+            model.setQueue(appQueue)
+        }
+    }
+
+    private fun readQueue(c: MediaController) = distinguishTracks(c.queue.orEmpty().map {
+        val d = it.description
+        val size = runCatching { d.extras?.getLong(android.provider.OpenableColumns.SIZE) }.getOrNull()
+        Track(it.queueId, d.mediaId?.takeIf(String::isNotBlank), uri(d.mediaUri?.toString()),
+            d.title?.toString().orEmpty(), d.subtitle?.toString().orEmpty(), bytes = size?.takeIf { n -> n > 0 })
+    })
+
     private fun snapshot(c: MediaController, compatibility: MediaControllerCompat?): SessionSnapshot {
-        val queue = c.queue?.map {
-            val d = it.description
-            Track(it.queueId, d.mediaId?.takeIf(String::isNotBlank), uri(d.mediaUri?.toString()),
-                d.title?.toString().orEmpty(), d.subtitle?.toString().orEmpty())
-        }.orEmpty()
+        val queue = readQueue(c)
         return SessionSnapshot(AimpShuffleMode.fromSession(runCatching { compatibility?.shuffleMode ?: -1 }.getOrDefault(-1)),
             runCatching { compatibility?.repeatMode ?: -1 }.getOrDefault(-1), c.playbackState, c.metadata, queue, c.playbackInfo)
     }
@@ -605,13 +619,10 @@ class AimpController(private val context: Context) {
         aimpRepeat = repeat
         val state = if (snapshot != null) snapshot.state else c.playbackState
         val metadata = if (snapshot != null) snapshot.metadata else c.metadata
-        val queue = snapshot?.queue ?: if (refreshQueue || tracks.isEmpty()) c.queue?.map {
-            val d = it.description
-            Track(it.queueId, d.mediaId?.takeIf(String::isNotBlank), uri(d.mediaUri?.toString()),
-                d.title?.toString().orEmpty(), d.subtitle?.toString().orEmpty())
-        }.orEmpty() else tracks
+        val queue = snapshot?.queue ?: if (refreshQueue || tracks.isEmpty()) readQueue(c) else tracks
         if (queue != tracks) {
             log("CATALOG changed: ${tracks.size} -> ${queue.size} entries; targets=${queue.take(20)}")
+            forgetTemporaryRows()
             tracks = queue; model.catalog(queue)
             model.balance(preferences.balanceListening,learningCounts(),preferences.balanceStrength)
             model.smartWeights(preferences.smartWeights,learningScores())
@@ -621,14 +632,7 @@ class AimpController(private val context: Context) {
         val mediaUri = uri(metadata?.getString(MediaMetadata.METADATA_KEY_MEDIA_URI))
         val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
             ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE).orEmpty()
-        val current = queue.firstOrNull {
-            val identity = when {
-                !mediaId.isNullOrBlank() && it.mediaId != null -> it.mediaId == mediaId
-                mediaUri != null && it.uri != null -> it.uri == mediaUri
-                else -> it.queueId == state?.activeQueueItemId
-            }
-            identity && (title.isBlank() || it.title.isBlank() || it.title == title)
-        }
+        val current = observedTrack(queue, state?.activeQueueItemId, mediaId, mediaUri, title)
         val next = Playback(state?.state ?: 0, title.ifBlank { "Unknown track" },
             metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty(), state?.position ?: -1,
             if (metadata?.containsKey(MediaMetadata.METADATA_KEY_DURATION) == true)
@@ -908,6 +912,7 @@ class AimpController(private val context: Context) {
             log("Timed choice cancelled: source/timing changed during revalidation"); scheduleTimer(); return
         }
         val fresh = tracks.firstOrNull { it.key == target.key } ?: error("Queue changed; choose again")
+        val uniqueMediaId = tracks.none { it.mediaId == fresh.mediaId && it.key != fresh.key }
         if (!manualChoice && !model.eligible(fresh)) {
             updatePreview("Target is below the minimum weight"); scheduleTimer()
             acknowledge("Song change cancelled: target is below the minimum weight")
@@ -934,7 +939,7 @@ class AimpController(private val context: Context) {
             if (operation !== command || sessionGeneration != session) return@execute
             runCatching {
                 when {
-                    fresh.mediaId != null && supported and PlaybackState.ACTION_PLAY_FROM_MEDIA_ID != 0L -> transport.playFromMediaId(fresh.mediaId, null)
+                    uniqueMediaId && fresh.mediaId != null && supported and PlaybackState.ACTION_PLAY_FROM_MEDIA_ID != 0L -> transport.playFromMediaId(fresh.mediaId, null)
                     fresh.queueId >= 0 && supported and PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM != 0L -> transport.skipToQueueItem(fresh.queueId)
                     fresh.uri != null && supported and PlaybackState.ACTION_PLAY_FROM_URI != 0L -> transport.playFromUri(Uri.parse(fresh.uri), null)
                     else -> error("AIMP advertises no supported selection command for this track")

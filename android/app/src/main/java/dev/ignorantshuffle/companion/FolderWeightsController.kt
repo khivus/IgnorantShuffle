@@ -42,7 +42,18 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
     private fun readRoots(config: FolderConfig) = config.roots.associate { root ->
         root.uri to SharedWeightFile.read(store.documents(Uri.parse(root.uri)))
     }
-    fun match(track: Track) = matcher.match(track, config.links)
+    private var temporaryLinks by mutableStateOf(emptyMap<String, String>())
+    fun forgetTemporaryLinks() { temporaryLinks = emptyMap() }
+    fun match(track: Track) = matcher.match(track, if (track.sessionOnly) temporaryLinks else config.links)
+    fun fileLabel(file: LibraryFile): String {
+        val label = config.roots.firstOrNull { it.uri == file.root }?.label.orEmpty()
+        val root = if (config.roots.count { it.label == label } > 1) Uri.decode(file.root.substringAfterLast('/')) else label
+        return "$root/${file.path}" + (file.bytes?.let { " · $it bytes" } ?: "")
+    }
+    fun description(track: Track): String {
+        val match = match(track)
+        return matcher.file(match)?.let(::fileLabel) ?: match.description
+    }
     fun statisticsKey(track: Track): String = match(track).let {m ->m.path?.let {PortableStatistics.identity(m.root,it)}?:track.key}
     fun statisticsRoots(): Pair<List<StatisticsRoot>,(String,String,String)->FileMatch> {
         val snapshot=LibraryMatcher(files);val links=config.links.toMap()
@@ -152,9 +163,20 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         store.save(next, remaining)
         Snapshot(next, remaining, values - root, "Folder removed; its weights file was kept")
     }
-    fun link(track: Track, id: String?) = launch("Saving file link") {
+    fun link(track: Track, id: String?) {
+        if (track.sessionOnly) {
+            temporaryLinks = if (id == null) temporaryLinks - track.key else temporaryLinks + (track.key to id)
+            changed()
+            return
+        }
+        saveLink(track, id)
+    }
+    private fun saveLink(track: Track, id: String?) = launch("Saving file link") {
         check(id == null || files.any { it.id == id }) { "Choose an indexed music file" }
-        val links = config.links.toMutableMap().apply { if (id == null) remove(track.key) else put(track.key, id) }
+        val links = config.links.toMutableMap().apply {
+            remove(track.key)
+            if (id == null) remove(track.linkKey) else put(track.linkKey, id)
+        }
         val next = config.copy(links = links.toMap()); store.save(next, files)
         Snapshot(next, files, values, "File link saved")
     }

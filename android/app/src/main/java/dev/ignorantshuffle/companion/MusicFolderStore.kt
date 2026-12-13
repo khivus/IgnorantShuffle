@@ -14,15 +14,16 @@ import java.io.File
 class MusicFolderStore(private val context: Context) {
     private val resolver = context.contentResolver
     private val cache = AtomicFile(File(context.filesDir, "music-folder.json"))
-    private data class Node(val uri: Uri, val id: String, val name: String, val mime: String)
+    private data class Node(val uri: Uri, val id: String, val name: String, val mime: String, val bytes: Long?)
     private fun root(tree: Uri) = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
     private fun children(tree: Uri, parent: Uri): List<Node> {
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(parent))
         return requireNotNull(resolver.query(uri, arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
-            Document.COLUMN_MIME_TYPE), null, null, null)) { "Music folder cannot be listed" }.use { cursor ->
+            Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE), null, null, null)) { "Music folder cannot be listed" }.use { cursor ->
             buildList { while (cursor.moveToNext()) {
                 val id = cursor.getString(0)
-                add(Node(DocumentsContract.buildDocumentUriUsingTree(tree, id), id, cursor.getString(1), cursor.getString(2)))
+                add(Node(DocumentsContract.buildDocumentUriUsingTree(tree, id), id, cursor.getString(1), cursor.getString(2),
+                    cursor.getLong(3).takeIf { it > 0 }))
             } }
         }
     }
@@ -47,14 +48,14 @@ class MusicFolderStore(private val context: Context) {
         return config to (0 until files.length()).map { i -> files.getJSONObject(i).let {
             val path = it.getString("path"); require(PortableWeights.relative(path)) { "Invalid cached relative path" }
             LibraryFile(path, it.getString("uri"), it.getString("title"), it.getString("artist"),
-                if (version == 1) roots.first().uri else it.getString("root"))
+                if (version == 1) roots.first().uri else it.getString("root"), it.optLong("bytes").takeIf { size -> size > 0 })
         } }
     }
     fun save(config: FolderConfig, files: List<LibraryFile>) {
         val json = JSONObject().put("version", 2).put("transferRoot", config.root.orEmpty())
             .put("roots", JSONArray().apply { config.roots.forEach { put(JSONObject().put("uri", it.uri).put("label", it.label)) } })
             .put("links", JSONObject(config.links)).put("files", JSONArray().apply {
-                files.forEach { put(JSONObject().put("path", it.path).put("uri", it.uri).put("title", it.title).put("artist", it.artist).put("root", it.root)) }
+                files.forEach { put(JSONObject().put("path", it.path).put("uri", it.uri).put("title", it.title).put("artist", it.artist).put("root", it.root).put("bytes", it.bytes)) }
             })
         val stream = cache.startWrite()
         try { stream.write(json.toString().toByteArray(Charsets.UTF_8)); cache.finishWrite(stream) }
@@ -83,7 +84,7 @@ class MusicFolderStore(private val context: Context) {
                         artist = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty()
                     } catch (_: Exception) { /* Keep the real path for manual linking of unreadable tags. */ }
                     finally { runCatching { metadata.release() } }
-                    files.add(LibraryFile(path, node.uri.toString(), title, artist, tree.toString()))
+                    files.add(LibraryFile(path, node.uri.toString(), title, artist, tree.toString(), node.bytes))
                     if (files.size % 20 == 0) progress(files.size)
                 }
             }

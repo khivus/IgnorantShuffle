@@ -346,6 +346,7 @@ private fun PlaylistPage(m: AimpController, edit: (Track) -> Unit) {
     var search by rememberSaveable { mutableStateOf("") }
     var linking by remember { mutableStateOf<Track?>(null) }
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
+    val repeated = remember(m.tracks) { m.tracks.groupingBy { it.title }.eachCount() }
     val visible = remember(search, m.tracks) { m.tracks.filter { search.isBlank() || it.title.contains(search, true) || it.artist.contains(search, true) } }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
 
@@ -361,8 +362,13 @@ private fun PlaylistPage(m: AimpController, edit: (Track) -> Unit) {
                         if (current) Text("PLAYING", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         Text((m.appQueue.mapIndexedNotNull { i, entry -> if (entry.key == track.key) "[${i + 1}]" else null }.joinToString(" ").let { if (it.isBlank()) "" else "$it " }) + track.title.ifBlank { "Untitled track" }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(track.artist, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val fileMatch = m.folder.match(track)
+                        if ((repeated[track.title] ?: 0) > 1) {
+                            Text(m.folder.description(track), style = MaterialTheme.typography.bodySmall)
+                            if (fileMatch.path == null) Text(track.uri ?: "Queue ID ${track.queueId}", style = MaterialTheme.typography.labelSmall)
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(onClick = { edit(track) }, modifier = Modifier.weight(1f), enabled = !m.pending && m.storageError == null && !m.folder.blocked) { Text("Weight ${m.weightSummary(track)}") }
+                            FilledTonalButton(onClick = { if (fileMatch.path == null && m.folder.files.isNotEmpty()) linking = track else edit(track) }, modifier = Modifier.weight(1f), enabled = !m.pending && m.storageError == null && !m.folder.blocked) { Text("Weight ${m.weightSummary(track)}") }
                             PlaybackActionButton(busy = m.pending, label = "Play now", onClick = { m.play(track) }, modifier = Modifier.weight(1f), enabled = m.ready() && track.selectable)
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -378,7 +384,7 @@ private fun PlaylistPage(m: AimpController, edit: (Track) -> Unit) {
                             Text("Excluded from shuffle (weight < ${m.settings.minimumWeight})", style = MaterialTheme.typography.bodySmall)
                         if (m.folder.active) {
                             val match = m.folder.match(track)
-                            Text(match.path ?: match.description, style = MaterialTheme.typography.bodySmall)
+                            Text(m.folder.description(track), style = MaterialTheme.typography.bodySmall)
                             TextButton(onClick = { linking = track }, enabled = !m.pending && !m.folder.busy && m.folder.files.isNotEmpty()) {
                                 Text(if (match.path == null) "Link music file" else "Change file link")
                             }
@@ -808,6 +814,7 @@ private fun WeightDialog(m: AimpController, track: Track, close: () -> Unit) {
         title={
             Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
                 Text("Track weight",style=MaterialTheme.typography.labelLarge,color=colors.primary)
+                if (path != null) Text(m.folder.description(track), style=MaterialTheme.typography.bodySmall)
                 Text(track.title,style=MaterialTheme.typography.headlineSmall,maxLines=2,overflow=TextOverflow.Ellipsis)
                 if(track.artist.isNotBlank()) Text(track.artist,style=MaterialTheme.typography.bodyMedium,
                     color=colors.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -889,11 +896,12 @@ private fun FileLinkDialog(m: AimpController, track: Track, close: () -> Unit) {
     } }
     AlertDialog(onDismissRequest = close, title = { Text("Link ${track.title}") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Choose the actual file in your selected music folder. The link stays on this device; its weight uses the shared relative path.")
+            Text(if (track.sessionOnly) "AIMP only distinguishes this row by queue ID. Link again after a playlist change or reconnect. The file weight stays saved."
+                else "Choose the actual file. Its weight is saved in the selected music root.")
             OutlinedTextField(search, { search = it }, label = { Text("Search file, title or artist") }, singleLine = true)
             LazyColumn(Modifier.heightIn(min = 100.dp, max = 300.dp)) {
                 itemsIndexed(files) { _, file ->
-                    TextButton(onClick = { m.linkFile(track, file.id); close() }, modifier = Modifier.fillMaxWidth()) { Text("${m.folder.config.roots.firstOrNull { it.uri == file.root }?.label.orEmpty()}/${file.path}") }
+                    TextButton(onClick = { m.linkFile(track, file.id); close() }, modifier = Modifier.fillMaxWidth()) { Text(m.folder.fileLabel(file)) }
                 }
                 if (files.isEmpty()) item { Text("No files match. Clear the search or reindex your folder.") }
             }

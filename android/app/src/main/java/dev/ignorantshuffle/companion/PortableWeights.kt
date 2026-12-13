@@ -33,7 +33,7 @@ object PortableWeights {
 }
 
 data class MusicRoot(val uri: String, val label: String)
-data class LibraryFile(val path: String, val uri: String, val title: String, val artist: String, val root: String = "") {
+data class LibraryFile(val path: String, val uri: String, val title: String, val artist: String, val root: String = "", val bytes: Long? = null) {
     val id get() = if (root.isEmpty()) path else "$root|$path"
 }
 data class FileMatch(val path: String?, val description: String, val root: String = "")
@@ -43,23 +43,48 @@ data class FolderConfig(val roots: List<MusicRoot> = emptyList(), val links: Map
     val label get() = roots.firstOrNull { it.uri == root }?.label ?: "No music folders selected"
 }
 
+// Compare Android external-storage document IDs across tree/document and file URIs.
+private fun storagePath(value: String): String? {
+    if (value.startsWith("/")) return value
+    if (!value.startsWith("file:") && !value.startsWith("content:")) return null
+    val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return null
+    if (uri.scheme == "file") return uri.path
+    if (uri.authority != "com.android.externalstorage.documents") return null
+    val id = uri.path?.substringAfter("/document/", "") ?: return null
+    if (':' !in id) return null
+    val volume = id.substringBefore(':')
+    val prefix = if (volume == "primary") "/storage/emulated/0" else "/storage/$volume"
+    return "$prefix/${id.substringAfter(':')}"
+}
+
 class LibraryMatcher(files: List<LibraryFile>) {
     private val paths = files.associateBy { it.id }
+    fun file(match: FileMatch) = match.path?.let { paths[if (match.root.isEmpty()) it else "${match.root}|$it"] }
     private val uris = files.groupBy { it.uri }
+    private val locations = files.mapNotNull { file -> storagePath(file.uri)?.let { it to file } }
+        .groupBy({ it.first }, { it.second })
     private fun normalized(value: String) = Normalizer.normalize(value.trim(), Normalizer.Form.NFC).lowercase(Locale.ROOT)
     private fun metadata(title: String, artist: String) = normalized(title) to normalized(artist)
     private val tags = files.filter { it.title.isNotBlank() }.groupBy { metadata(it.title, it.artist) }
     fun match(track: Track, links: Map<String, String>): FileMatch {
-        return match(track.key,track.uri,track.title,track.artist,links)
+        val link = if (links.containsKey(track.linkKey)) track.linkKey else track.key
+        return match(link,track.uri,track.title,track.artist,links,track.bytes,track.mediaId)
     }
-    fun match(key: String,uri: String?,title: String,artist: String,links: Map<String,String>): FileMatch {
+    fun match(key: String,uri: String?,title: String,artist: String,links: Map<String,String>, bytes: Long? = null, mediaId: String? = null): FileMatch {
         links[key]?.let {
             return paths[it]?.let { file -> FileMatch(file.path, "Manually linked", file.root) } ?: FileMatch(null, "Linked file is missing; link again")
         }
-        val direct = uri?.let { uris[it] }
+        val direct = uri?.let { uris[it] ?: locations[storagePath(it)] }
+            ?: mediaId?.let { uris[it] ?: locations[storagePath(it)] }
         if (direct?.size == 1) return FileMatch(direct.single().path, "Media URI", direct.single().root)
         if (title.isBlank()) return FileMatch(null, "Missing track title; link a file")
         val matches = tags[metadata(title,artist)].orEmpty()
+        if (bytes != null && bytes > 0) {
+            val possible = matches.filter { it.bytes == null || it.bytes == bytes }
+            if (possible.size == 1 && possible.single().bytes == bytes)
+                return FileMatch(possible.single().path, "Title, artist and size", possible.single().root)
+            if (possible.isEmpty()) return FileMatch(null, "File size differs; link the correct file")
+        }
         return when (matches.size) {
             1 -> FileMatch(matches.single().path, "Unique title + artist match", matches.single().root)
             0 -> FileMatch(null, "No matching file; link a file")

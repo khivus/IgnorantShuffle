@@ -20,8 +20,16 @@ Each file is replaced safely; a later failure reports how many root files saved.
 On Windows, open **Track weights... > Weight storage...**, enter one music root
 per line (or use **Add...**), and click **Apply / reload**. On Android, open
 **Music folders > Music-folder weights > Add music root** and grant access with the
-system folder picker. Android matches actual files using their URI or unique
-title/artist tags. Resolve ambiguous entries with **Playlist > Link music file**.
+system folder picker. Use **Reindex files** to refresh file sizes after an upgrade.
+
+Separate paths have independent weights, even for identical copies. Repeated
+references to one file share its weight. Windows shows paths and available byte
+counts for matching labels. Android checks file locations and uses byte counts
+when available to narrow title and artist matches. Equal sizes alone cannot
+prove two files are identical. In **Playlist**, tap **Weight** on an unmatched
+row to choose its file, then tap **Weight** again to edit. If AIMP exposes only
+temporary queue IDs to distinguish rows, link them again after a playlist change
+or reconnect. The weights remain in the music folders.
 
 Songs without a saved root-file entry use **Default weight**, initially **5**.
 Windows URLs and tracks outside configured roots also use that default; their

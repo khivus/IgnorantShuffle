@@ -4,10 +4,12 @@ import java.security.MessageDigest
 import kotlin.math.pow
 
 data class Track(val queueId: Long, val mediaId: String?, val uri: String?, val title: String, val artist: String,
-    val statisticsIdentity: String?=null) {
+    val statisticsIdentity: String?=null, val bytes: Long? = null,
+    val discriminator: String? = null, val sessionOnly: Boolean = false) {
     // Conservative app-local identity. Do not persist numeric queue IDs or guess file paths.
     val key: String = statisticsIdentity ?: run {
-        val text = listOf(mediaId ?: uri ?: "unidentified", title, artist).joinToString("\u0000")
+        val base = listOf(mediaId ?: uri ?: "unidentified", title, artist).joinToString("\u0000")
+        val text = discriminator?.let { "$base\u0000$it" } ?: base
         "android:v1:" + MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
             .let { digest ->
                 val hex = "0123456789abcdef"
@@ -17,7 +19,48 @@ data class Track(val queueId: Long, val mediaId: String?, val uri: String?, val 
                 } }
             }
     }
+    // A link made while both versions are present must also work in a shorter playlist.
+    val linkKey by lazy {
+        when {
+            discriminator != null -> key
+            uri != null && mediaId != null -> copy(discriminator = "uri:$uri").key
+            uri == null && bytes != null -> copy(discriminator = "bytes:$bytes").key
+            else -> key
+        }
+    }
     val selectable get() = mediaId != null || uri != null || queueId >= 0
+}
+
+// Preserve existing keys for unrelated tracks. Queue IDs can distinguish otherwise
+// opaque rows only for the lifetime of this catalog.
+fun distinguishTracks(queue: List<Track>): List<Track> {
+    val counts = queue.groupingBy { it.key }.eachCount()
+    val located = queue.map { track ->
+        if (counts[track.key] == 1) track
+        else when {
+            track.uri != null -> if (track.mediaId == null) track else track.copy(discriminator = "uri:${track.uri}")
+            track.bytes != null -> track.copy(discriminator = "bytes:${track.bytes}")
+            else -> track
+        }
+    }
+    val remaining = located.groupingBy { it.key }.eachCount()
+    return located.map { track ->
+        if (remaining[track.key] == 1 || track.uri != null || track.queueId < 0) track
+        else track.copy(discriminator = "${track.discriminator}:row:${track.queueId}", sessionOnly = true)
+    }
+}
+
+fun observedTrack(queue: List<Track>, activeId: Long?, mediaId: String?, uri: String?, title: String): Track? {
+    val candidates = queue.filter {
+        (title.isBlank() || it.title.isBlank() || it.title == title) && when {
+            uri != null && it.uri != null -> it.uri == uri
+            !mediaId.isNullOrBlank() && it.mediaId != null -> it.mediaId == mediaId
+            else -> it.queueId == activeId
+        }
+    }
+    return candidates.firstOrNull { it.queueId >= 0 && it.queueId == activeId }
+        ?: candidates.singleOrNull { uri != null && it.uri == uri }
+        ?: candidates.firstOrNull()?.takeIf { first -> candidates.all { it.key == first.key } }
 }
 
 data class Settings(val defaultWeight: Double = 5.0, val cooldown: Int = 3, val finite: Boolean = false,

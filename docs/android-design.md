@@ -38,7 +38,9 @@ Queue IDs are volatile. Persistent Android identities are used only for file lin
 and listening history. Each selected music root has its own file index and
 `IgnorantShuffle.weights.tsv`. Indexes, root selections and links are cached
 privately; track weights never are. Matching spans the selected roots and
-requires a unique file URI or title/artist pair, otherwise an explicit link.
+uses location, then title/artist and available file sizes. Ambiguous matches
+require an explicit link. Links and queue requests tied only to a volatile row
+ID expire on catalog change or disconnect.
 Weights I/O is serialized off the playback/UI thread. Each edit rereads its
 root file; import replaces it and export copies the original text. See
 [folder storage](shared-music-folder.md).
