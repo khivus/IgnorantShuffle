@@ -6,6 +6,28 @@ import android.test.InstrumentationTestCase
 import java.io.File
 
 class TrackLinksDeviceTest : InstrumentationTestCase() {
+    fun testSevenSingleChoicesAfterPlaylistReload() {
+        val directory = File(instrumentation.targetContext.filesDir, "single-choice-test")
+        directory.mkdirs()
+        val context = object : ContextWrapper(instrumentation.targetContext) {
+            override fun getFilesDir() = directory
+        }
+        val files = (1..7).map { LibraryFile("Music/Title $it.mp3", "content://test/$it", "Title $it", "Artist", "root") }
+        val rows = files.mapIndexed { i, file -> Track(i.toLong(), "playlist:track/A/$i", null, file.title, "") }
+        val store = MusicFolderStore(context)
+        var config = FolderConfig()
+        rows.forEachIndexed { i, row ->
+            config = config.withManualLink(row, AudioDetails(), files[i].id)
+            store.save(config, files)
+        }
+        val (saved, indexed) = MusicFolderStore(context).load()
+        val matcher = LibraryMatcher(indexed, saved)
+        val reloaded = rows.reversed().mapIndexed { i, row ->
+            row.copy(mediaId = "playlist:track/B/$i", queueId = (i + 15).toLong())
+        }
+        assertEquals(files.reversed().map { it.path }, reloaded.map { matcher.match(it, saved.links).path })
+    }
+
     fun testRestartWithRenumberedDuplicates() {
         val directory = File(instrumentation.targetContext.filesDir, "link-test")
         directory.mkdirs()

@@ -109,6 +109,17 @@ private fun storagePath(value: String): String? {
     return "$prefix/${id.substringAfter(':')}"
 }
 
+private fun normalizedName(value: String) = Normalizer.normalize(value.trim(), Normalizer.Form.NFC).lowercase(Locale.ROOT)
+
+// Manual decisions survive an AIMP reimport even if the row had no playback details.
+// An empty value suppresses legacy recovery after the user clears a choice.
+fun FolderConfig.withManualLink(track: Track, details: AudioDetails, id: String?): FolderConfig {
+    val next = withLink(track, details, id)
+    val title = normalizedName(track.title)
+    if (title.isEmpty()) return next
+    return next.copy(links = next.links + ("manual:$title" to id.orEmpty()))
+}
+
 class LibraryMatcher(files: List<LibraryFile>, private val config: FolderConfig = FolderConfig()) {
     val groups = FileGroups(files, config)
     fun canonical(match: FileMatch): FileMatch {
@@ -120,10 +131,46 @@ class LibraryMatcher(files: List<LibraryFile>, private val config: FolderConfig 
     private val uris = files.groupBy { it.uri }
     private val locations = files.mapNotNull { file -> storagePath(file.uri)?.let { it to file } }
         .groupBy({ it.first }, { it.second })
-    private fun normalized(value: String) = Normalizer.normalize(value.trim(), Normalizer.Form.NFC).lowercase(Locale.ROOT)
-    private fun metadata(title: String, artist: String) = normalized(title) to normalized(artist)
+    private val linkedIds = config.links.values.toHashSet()
+    // Index both labels AIMP can show before and after loading the tags. A
+    // collision anywhere in the library disables this fallback for that name.
+    private val uniqueNames = buildMap<String, LibraryFile?> {
+        for (file in files) {
+            val name = file.path.substringAfterLast('/')
+            for (label in setOf(file.title, name, name.substringBeforeLast('.'))) {
+                val key = normalizedName(label)
+                if (key.isNotEmpty() && get(key) != file) put(key, if (containsKey(key)) null else file)
+            }
+        }
+    }
+
+    private fun LibraryFile.matchesName(name: String) =
+        normalizedName(title).contains(name) || normalizedName(path.substringAfterLast('/')).contains(name)
+
+    private fun recover(track: Track, links: Map<String, String>, details: AudioDetails): FileMatch? {
+        val name = normalizedName(track.title)
+        val manual = links["manual:$name"]
+        val file = if (name in uniqueNames) uniqueNames[name] ?: return null else {
+            // AIMP may omit a track-number prefix present in the only matching filename.
+            val chosen = paths[manual] ?: return null
+            if (!chosen.matchesName(name) || paths.values.any { it != chosen && it.matchesName(name) }) return null
+            chosen
+        }
+        if (manual != null && manual != file.id) return null
+        if (manual == null) {
+            if (file.id !in linkedIds) return null
+            val artist = details.artist.ifBlank { track.artist }
+            if (artist.isNotBlank() && file.artist.isNotBlank() && normalizedName(artist) != normalizedName(file.artist)) return null
+        }
+        if (track.bytes != null && file.bytes != null && track.bytes != file.bytes) return null
+        val duration = details.durationMs
+        if (duration != null && duration > 0 && file.durationMs != null &&
+            kotlin.math.abs(file.durationMs - duration) > 1000) return null
+        return FileMatch(file.path, "Previously selected file", file.root, saved = true)
+    }
+    private fun metadata(title: String, artist: String) = normalizedName(title) to normalizedName(artist)
     private val tags = files.filter { it.title.isNotBlank() }.groupBy { metadata(it.title, it.artist) }
-    private val titles = files.groupBy { normalized(it.title) }
+    private val titles = files.groupBy { normalizedName(it.title) }
     private fun saved(id: String) = paths[id]?.let { FileMatch(it.path, "Saved match", it.root, saved = true) }
         ?: FileMatch(null, "Linked file is missing; link again")
 
@@ -142,7 +189,9 @@ class LibraryMatcher(files: List<LibraryFile>, private val config: FolderConfig 
                 if (!recording.isNullOrEmpty() && config.groups[recording] != "") return saved(recording)
             }
         }
-        return match(track.key,track.uri,track.title,track.artist,emptyMap(),track.bytes,track.mediaId,details)
+        val match = match(track.key,track.uri,track.title,track.artist,emptyMap(),track.bytes,track.mediaId,details)
+        if (match.path != null || links.isEmpty()) return match
+        return recover(track, links, details) ?: match
     }
     fun match(key: String,uri: String?,title: String,artist: String,links: Map<String,String>, bytes: Long? = null, mediaId: String? = null, details: AudioDetails = AudioDetails()): FileMatch {
         links[key]?.let {
@@ -156,17 +205,21 @@ class LibraryMatcher(files: List<LibraryFile>, private val config: FolderConfig 
         val performer = details.artist.ifBlank { artist }
         val tagged = tags[metadata(title, performer)].orEmpty()
         val duration = details.durationMs?.takeIf { it > 0 }
-        val byTitle = performer.isBlank() && titles[normalized(title)].orEmpty().size > 1 ||
+        val byTitle = performer.isBlank() && titles[normalizedName(title)].orEmpty().size > 1 ||
             (performer.isBlank() || tagged.isEmpty()) && (duration != null || bytes != null)
-        val candidates = if (byTitle) titles[normalized(title)].orEmpty().filter {
-            performer.isBlank() || it.artist.isBlank() || normalized(it.artist) == normalized(performer)
+        val candidates = if (byTitle) titles[normalizedName(title)].orEmpty().filter {
+            performer.isBlank() || it.artist.isBlank() || normalizedName(it.artist) == normalizedName(performer)
         } else tagged
-        if (candidates.isEmpty()) return FileMatch(null, "No matching tags. Play in AIMP or choose the file.")
+        if (candidates.isEmpty()) return FileMatch(null, when {
+            titles[normalizedName(title)].isNullOrEmpty() -> "AIMP’s title differs from the indexed tags. Check the filename."
+            performer.isBlank() -> "AIMP has not supplied the artist. Play this track or choose its file."
+            else -> "AIMP’s artist differs from the indexed tags. Check the file."
+        })
         // Unknown fields cannot rule out a competing file. Allow decoder rounding of up to one second.
         val possible = candidates.filter { file ->
             (bytes == null || file.bytes == null || file.bytes == bytes) &&
             (duration == null || file.durationMs == null || kotlin.math.abs(file.durationMs - duration) <= 1000) &&
-            (details.album.isBlank() || file.album.isBlank() || normalized(file.album) == normalized(details.album))
+            (details.album.isBlank() || file.album.isBlank() || normalizedName(file.album) == normalizedName(details.album))
         }
         if (possible.size > 1) {
             val leader = groups.leader(possible.first())

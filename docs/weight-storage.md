@@ -74,6 +74,12 @@ change playlists or disconnect AIMP during a scan, check playback in AIMP.
 AIMP may record its own playback history. IgnorantShuffle skips probe events
 for its queue, listening history, shuffle progress and smart weights.
 
+Android remembers manual choices even when AIMP supplies no duration.
+After reimport, a unique title or filename can recover a previously linked
+file. Conflicting sizes or durations block this fallback. If another file
+shares that name, check playback details or choose the correct version.
+Use **Change file link → Automatic match** to clear a manual choice.
+
 For AIMP playlist media IDs, links follow the ID through Shuffle. Reimporting
 a playlist can generate new IDs, so a scan may be needed to recover prior
 matches. For entries without distinct IDs or metadata the app can remember

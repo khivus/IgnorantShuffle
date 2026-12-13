@@ -41,6 +41,34 @@ class PortableWeightsTest {
         assertEquals(file.path, LibraryMatcher(listOf(file)).match(track, emptyMap()).path)
         assertNull(LibraryMatcher(emptyList()).match(track, emptyMap()).path)
     }
+    @Test fun singleManualChoiceSurvivesReimportWithoutPlaybackOrStableTags() {
+        val chosen = file.copy(title = "Other tag", path = "Music/01 - Song.flac", durationMs = 180000, bytes = 5000)
+        val before = track.copy(mediaId = "playlist:track/A/1", artist = "")
+        val after = before.copy(queueId = 99, mediaId = "playlist:track/B/7", title = " SONG ")
+        val saved = FolderConfig().withManualLink(before, AudioDetails(), chosen.id)
+        val index = LibraryMatcher(listOf(chosen), saved)
+        assertTrue(index.match(after, saved.links).saved)
+        assertEquals(chosen.path, index.match(after, saved.links, AudioDetails(180500, "New album")).path)
+        assertNull(index.match(after.copy(bytes = 6000), saved.links).path)
+        assertNull(index.match(after, saved.links, AudioDetails(190000)).path)
+        val another = chosen.copy(path = "Live/02 - Song.flac")
+        assertNull(LibraryMatcher(listOf(chosen, another), saved).match(after, saved.links).path)
+        val cleared = saved.withManualLink(after, AudioDetails(), null)
+        assertNull(LibraryMatcher(listOf(chosen), cleared).match(after, cleared.links).path)
+    }
+
+    @Test fun existingLinksRecoverOnlyUniqueCompatibleFiles() {
+        val saved = FolderConfig().withLink(track, AudioDetails(), file.id)
+        val newRow = track.copy(mediaId = "playlist:track/new/2", artist = "")
+        val index = LibraryMatcher(listOf(file), saved)
+        assertEquals(file.path, index.match(newRow, saved.links).path)
+        assertNull(index.match(newRow.copy(artist = "Different"), saved.links).path)
+        val second = file.copy(path = "Live/Song.flac")
+        assertNull(LibraryMatcher(listOf(file, second), saved).match(newRow, saved.links).path)
+        val cleared = saved.withManualLink(newRow, AudioDetails(), null)
+        assertNull(LibraryMatcher(listOf(file), cleared).match(newRow, cleared.links).path)
+    }
+
     @Test fun duplicateTagsRequireAnExplicitFileLink() {
         val other = file.copy(path = "Other/Song.flac", uri = "content://real-file/2")
         val matcher = LibraryMatcher(listOf(file, other))

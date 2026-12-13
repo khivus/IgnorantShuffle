@@ -89,7 +89,7 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         }
         return before.root != after.root || before.path != after.path
     }
-    fun hasLink(track: Track) = config.links.let {
+    fun hasLink(track: Track) = match(track).saved || config.links.let {
         track.linkKey in it || track.key in it || (track.aimpLink ?: track.playlistSlot)?.let(it::containsKey) == true ||
             !it[track.recordingKey(details(track))].isNullOrEmpty()
     }
@@ -249,7 +249,7 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         val audio = details(track)
         launch("Saving file link") {
             check(id == null || files.any { it.id == id }) { "Choose an indexed music file" }
-            val next = config.withLink(track, audio, id)
+            val next = config.withManualLink(track, audio, id)
             store.save(next, files)
             Snapshot(next, files, values, "File link saved")
         }
