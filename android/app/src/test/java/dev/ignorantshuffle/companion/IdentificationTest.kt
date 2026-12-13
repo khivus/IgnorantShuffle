@@ -127,6 +127,68 @@ class IdentificationTest {
         assertTrue(player.playing)
     }
 
+    @Test fun shuffledBatchTracksMovingQueuePositionsAndReturnsToOriginalMediaId() {
+        for (count in listOf(7, 10)) {
+            val targets = (1..count).map { a.copy(queueId = it.toLong(), mediaId = "playlist:track/A/${it + 1}") }
+            val origin = source.copy(queueId = 0)
+            val catalog = listOf(origin) + targets
+            val order = catalog.toMutableList()
+            val scan = IdentificationScan(catalog)
+            val player = Player(true)
+            player.current = origin
+            val shuffling = object : IdentificationPlayer by player {
+                override fun select(track: Track) {
+                    val chosen = order.removeAt(track.queueId.toInt())
+                    assertEquals(track.mediaId, chosen.mediaId)
+                    order.add(0, chosen)
+                    scan.queueChanged(order.mapIndexed { i, t -> i.toLong() to t.mediaId })
+                    player.select(chosen.copy(queueId = 0))
+                }
+                override fun returnTo(track: Track, attempt: Int) = select(track)
+            }
+            val result = scan.run(shuffling, origin, targets) { _, _ -> }
+            assertNull(result.problem)
+            assertFalse(scan.replaced)
+            assertEquals(targets, result.samples.keys.toList())
+            assertEquals(origin.mediaId, player.current.mediaId)
+            assertEquals(24000L, player.position)
+            assertTrue(player.playing)
+        }
+    }
+
+    @Test fun activeRowCanArriveBeforeShuffledQueueDuringReturn() {
+        val scan = IdentificationScan(listOf(a, source, b))
+        val player = Player(true)
+        var returning = false
+        val delayed = object : IdentificationPlayer by player {
+            override fun returnTo(track: Track, attempt: Int) {
+                returning = true
+                player.select(track.copy(queueId = b.queueId))
+            }
+        }
+        player.onTick = {
+            if (returning && player.tick == 5)
+                scan.queueChanged(listOf(0L to a.mediaId, 1L to b.mediaId, 2L to source.mediaId))
+        }
+        val result = scan.run(delayed, source, listOf(a)) { _, _ -> }
+        assertFalse(scan.replaced)
+        assertNull(result.problem)
+        assertEquals(source.mediaId, player.current.mediaId)
+        assertEquals(24000L, player.position)
+        assertTrue(player.playing)
+    }
+
+    @Test fun changedOrAmbiguousQueueNeverReceivesAReturnCommand() {
+        for (newIds in listOf(listOf("other", a.mediaId), listOf(a.mediaId, a.mediaId), listOf(source.mediaId))) {
+            val player = Player(true)
+            val scan = IdentificationScan(listOf(a, source))
+            player.onTick = { scan.queueChanged(newIds.mapIndexed { i, id -> i.toLong() to id }) }
+            scan.run(player, source, listOf(a)) { _, _ -> }
+            assertTrue(scan.replaced)
+            assertEquals(listOf(a), player.selected)
+        }
+    }
+
     @Test fun failedReturnIsBoundedAndNeverSeeksTheProbe() {
         val player = Player(true)
         player.ignored = source

@@ -29,7 +29,45 @@ data class IdentifiedFile(val title: String, val path: String, val reason: Strin
 data class ScanResult(val samples: Map<Track, AudioDetails>, val cancelled: Boolean, val problem: String?)
 
 /** Only the scan owns transport until restore completes. Never select into a replacement playlist. */
-class IdentificationScan {
+class IdentificationScan(catalog: List<Track> = emptyList()) {
+    // In Shuffle mode AIMP moves a selected item into the current queue slot.
+    // Keep scan bookkeeping in the original coordinates and translate only at
+    // the transport boundary. Publish both directions in one immutable snapshot.
+    private val initial = catalog.map { it.queueId to it.mediaId }
+    private val originalRows = initial.associate { (row, id) -> id to row }
+    private data class Rows(val live: Map<String?, Long>, val original: Map<Long, Long>)
+    @Volatile private var rows: Rows? = null
+
+    fun queueChanged(queue: List<Pair<Long, String?>>) {
+        if (queue == initial) {
+            rows = null
+            return
+        }
+        val live = queue.associate { (row, id) -> id to row }
+        if (queue.size != initial.size || live.size != queue.size || live.keys != originalRows.keys ||
+            live.keys.any { it.isNullOrBlank() } || live.values.any { it < 0 } ||
+            live.values.toSet().size != live.size || initial.map { it.first }.toSet().size != initial.size) {
+            replaced = true
+            return
+        }
+        rows = Rows(live, queue.associate { (row, id) -> row to originalRows.getValue(id) })
+    }
+
+    private fun translated(transport: IdentificationPlayer) = object : IdentificationPlayer by transport {
+        private fun current(track: Track): Track {
+            checkSession()
+            val row = rows?.live?.getValue(track.mediaId) ?: return track
+            return track.copy(queueId = row)
+        }
+        override fun select(track: Track) = transport.select(current(track))
+        override fun returnTo(track: Track, attempt: Int) = transport.returnTo(current(track), attempt)
+        override fun sample(): ProbeSample {
+            val sample = transport.sample()
+            val original = rows?.original?.get(sample.row) ?: return sample
+            return sample.copy(row = original)
+        }
+    }
+
     @Volatile var cancelled = false
     @Volatile var replaced = false
 
@@ -51,12 +89,19 @@ class IdentificationScan {
         // two consistent observations before issuing the next transport command.
         fun observe(): ProbeSample {
             checkSession()
-            val sample = player.sample()
-            if ((sample.playing || sample.paused) && sample.row >= 0 && sample.row !in owned) {
-                replaced = true
-                error("Playback changed outside the scan")
+            // At the end of a shuffled pass AIMP can publish the new active
+            // position before its reordered queue. Do not send commands while
+            // waiting for the two callbacks to agree.
+            repeat(10) {
+                checkSession()
+                val sample = player.sample()
+                if ((sample.playing || sample.paused) && sample.row >= 0) {
+                    if (sample.row in owned) return sample
+                }
+                player.waitForUpdate()
             }
-            return sample
+            replaced = true
+            error("Playback changed outside the scan")
         }
         fun confirm(action: (Int) -> Unit, forceFirst: Boolean = false, accept: (ProbeSample) -> Boolean): Boolean {
             repeat(3) { attempt ->
@@ -97,7 +142,8 @@ class IdentificationScan {
         check(positioned) { "Playback position not confirmed" }
     }
 
-    fun run(player: IdentificationPlayer, source: Track, targets: List<Track>, progress: (Int, Track?) -> Unit): ScanResult {
+    fun run(transport: IdentificationPlayer, source: Track, targets: List<Track>, progress: (Int, Track?) -> Unit): ScanResult {
+        val player = translated(transport)
         val samples = linkedMapOf<Track, AudioDetails>()
         var problem: String? = null
         var changed = false
@@ -116,7 +162,10 @@ class IdentificationScan {
                 if (track.queueId < 0) continue
                 // Queue ownership and metadata confirmation are separate. AIMP can keep
                 // stale tags or ignore a skip without changing the active queue row.
-                val before = await(player, false) { (it.playing || it.paused) && it.row >= 0 }
+                var outside = 0
+                val before = await(player, false) {
+                    (it.playing || it.paused) && it.row >= 0 && (it.row == expectedRow || ++outside >= 10)
+                }
                 if (cancelled) break
                 checkNotNull(before) { "AIMP playback state unavailable" }
                 if (before.row != expectedRow) {
@@ -133,7 +182,7 @@ class IdentificationScan {
                 var unrelated = 0
                 val found = await(player, false) { sample ->
                     if ((sample.playing || sample.paused) && sample.row >= 0 && sample.row != expectedRow && sample.row != track.queueId) {
-                        if (++unrelated >= 2) {
+                        if (++unrelated >= 10) {
                             replaced = true
                             error("Another track was selected outside the scan")
                         }

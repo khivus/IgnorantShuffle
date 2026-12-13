@@ -511,9 +511,7 @@ class AimpController(private val context: Context) {
             override fun onAudioInfoChanged(info: MediaController.PlaybackInfo) { if(active())guarded { observeVolume(info) } }
             override fun onQueueChanged(queue: MutableList<MediaSession.QueueItem>?) {
                 if (!active()) return
-                if (scanning && queue != null && (queue.size != tracks.size || queue.indices.any {
-                    queue[it].queueId != tracks[it].queueId || queue[it].description.mediaId != tracks[it].mediaId
-                })) scan?.replaced = true
+                if (queue != null) scan?.queueChanged(queue.map { it.queueId to it.description.mediaId })
                 readAsync()
             }
             override fun onSessionDestroyed() { if (active()) { detach("AIMP session destroyed"); refresh() } }
@@ -839,7 +837,7 @@ class AimpController(private val context: Context) {
     private fun startScan(targets: List<Track>) {
         val c = native ?: return
         val source = playback.track ?: return
-        val task = IdentificationScan()
+        val task = IdentificationScan(tracks)
         val rows = targets.distinctBy { it.key }.sortedBy { it.key != source.key }
         var visited = 0
         scan = task

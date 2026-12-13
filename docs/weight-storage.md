@@ -70,7 +70,10 @@ attempts per row to avoid repeatedly playing ambiguous tracks.
 
 Scans need a playing or paused, seekable source. **Cancel** also requests
 restoration of the original track, position and play/pause state. The app
-checks each step and retries ignored commands up to twice. If you
+checks each step and retries ignored commands up to twice. With Shuffle on,
+AIMP can rearrange the queue while scanning. When the same unique media IDs
+are present, the scan follows them to their new positions and returns to the
+original song. The queue order may change. If you
 change playlists or disconnect AIMP during a scan, check playback in AIMP.
 AIMP may record its own playback history. IgnorantShuffle skips probe events
 for its queue, listening history, shuffle progress and smart weights.
