@@ -1177,6 +1177,39 @@ class AimpController(private val context: Context) {
 
     val passCount get() = tracks.filter(model::eligible).map { it.key }.distinct().count { it in model.played }
     fun savedEvents(): List<String> = journal.contents().lineSequence().filter(String::isNotBlank).toList()
+    private var reference by mutableStateOf<AimpSessionReport?>(null)
+    var sessionReport by mutableStateOf(""); private set
+    var sampling by mutableStateOf(false); private set
+    val hasReference get() = reference != null
+
+    fun captureSession(compare: Boolean) {
+        if (sampling) return
+        val controller = native ?: run { sessionReport = "Start playback in AIMP and grant notification access."; return }
+        val baseline = if (compare) reference else null
+        sampling = true
+        playbackWorker.execute {
+            val result = runCatching {
+                val sample = AimpSessionReport.read(controller)
+                check(sample.ids.isNotEmpty()) { "AIMP has no playlist rows yet. Try again after playback starts." }
+                sample to (baseline?.compare(sample) ?: sample.summary)
+            }
+            handler.post {
+                sampling = false
+                if (controller.sessionToken != native?.sessionToken) {
+                    sessionReport = "AIMP reconnected during capture. Try again."
+                } else result.fold({ (sample, report) ->
+                    if (baseline == null) reference = sample
+                    sessionReport = report
+                }, { sessionReport = "Capture failed: ${it.message}" })
+            }
+        }
+    }
+
+    fun clearSessionReport() {
+        reference = null
+        sessionReport = ""
+    }
+
     fun report(full: Boolean = false): String = buildString {
         appendLine("Diagnostic export: ${ZonedDateTime.now()}")
         appendLine((context.applicationContext as ShuffleApplication).updates.snapshot())

@@ -710,6 +710,28 @@ private fun ThemePage(m: AimpController) {
 @Composable
 private fun DiagnosticsPage(m: AimpController, permission: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = pagePadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item { Section("AIMP track IDs") {
+            Text("Play a track and capture a reference. Switch shuffle on or reopen the playlist in AIMP, then compare the same recording. The reference stays in memory until cleared or the app process ends.",
+                style = MaterialTheme.typography.bodySmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = { m.captureSession(false) }, enabled = !m.sampling) {
+                    Text(if (m.hasReference) "New reference" else "Capture reference")
+                }
+                OutlinedButton(onClick = { m.captureSession(true) }, enabled = m.hasReference && !m.sampling) { Text("Compare") }
+            }
+            if (m.sampling) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (m.sessionReport.isNotBlank()) {
+                SelectionContainer { Text(m.sessionReport, style = MaterialTheme.typography.bodySmall) }
+                val context = androidx.compose.ui.platform.LocalContext.current
+                Row {
+                    TextButton(onClick = {
+                        context.getSystemService(android.content.ClipboardManager::class.java)
+                            .setPrimaryClip(android.content.ClipData.newPlainText("AIMP track IDs", m.sessionReport))
+                    }) { Text("Copy report") }
+                    TextButton(onClick = m::clearSessionReport, enabled = !m.sampling) { Text("Clear") }
+                }
+            }
+        } }
         item { Section("Playback & logging") {
         Toggle("Playback debug mode", "Show playback confirmations and report mismatches on screen and by notification.", m.preferences.debugPlayback,
             onChange = {

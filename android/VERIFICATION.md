@@ -1,3 +1,31 @@
+# Track IDs in AIMP 4.31.1750 on the Android 36 emulator — 2026-12-13
+
+In **Support → Debug → AIMP track IDs**, capture a reference while a known
+recording is playing. Toggle Shuffle in AIMP, then compare. Switch to another
+saved playlist and back, select the same recording and compare again. Keep
+IgnorantShuffle running. The reference stays in process memory. Copy report
+includes media IDs, playlist and song metadata. Review it before sharing.
+
+A real MediaSession test used two MP3s named Twin.mp3 in different directories,
+both tagged Twin / Probe / Test, with durations of 125 and 146 seconds.
+A third track, Bridge, separated them in playlist A and was alone in B.
+
+- All three rows had media IDs. None had a media URI, size or extras. Playback
+  included artist, album and duration, without a media URI. One row initially
+  had empty subtitle and description before its tags loaded.
+- Shuffle moved the 146-second track from queue ID 2 to 0. Its media ID kept
+  the form `playlist:track/<playlist UUID>/2`. The app's comparison reported
+  three shared unique IDs and two moved rows. Turning Shuffle off reversed it.
+- Selecting B and returning to A through the existing playlists with Shuffle on
+  preserved the full media ID. Force-stopping AIMP and launching it normally
+  also preserved the ID.
+- Opening A.m3u8 again via ACTION_VIEW created another A in AIMP's media
+  browser with a new UUID. IDs are local to a playlist instance. An unchanged
+  ID alone cannot prove file identity following a manual playlist edit.
+
+These checks concern the session data. The emulator test used public media
+controls and did not verify the Compose layout or weight editing on a phone.
+
 # Static playback feedback and background requests — 2026-11-15
 
 - Playback buttons draw static Requested feedback before dispatch; no spinner or
