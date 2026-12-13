@@ -26,6 +26,31 @@ file. SDK/JDK environment variables are honored; common Android Studio install
 paths are detected without a hard-coded Windows username. Use `-Offline` once
 dependencies are cached. The script never installs, commits, pushes or publishes.
 
+### Windows PowerShell troubleshooting
+
+If PowerShell says the build script is not digitally signed, run it with a
+process-only execution-policy override from the repository root:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\build-android.ps1
+```
+
+This does not change the machine's execution policy. If Gradle reports that it
+is using JVM 8, select Android Studio's bundled JDK 17+ in the current
+PowerShell session before building:
+
+```powershell
+$env:JAVA_HOME = "$env:ProgramFiles\Android\Android Studio\jbr"
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+& "$env:JAVA_HOME\bin\java.exe" -version
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\build-android.ps1
+```
+
+The Java version command should report 17 or later. These environment changes
+apply only to the current PowerShell session and its child process. To build
+directly with Gradle instead, keep that session open, switch to `android`, and
+run `.\gradlew.bat :app:assembleDebug`.
+
 The common GitHub Actions workflow checks portable rules, Windows x64/x86, and
 Android builds/tests/lint. CI's debug APK is signed with the runner's temporary
 debug key; it is not a stable release/update-signing setup. Do not assume it can
