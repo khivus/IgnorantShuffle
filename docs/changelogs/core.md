@@ -3,6 +3,10 @@
 Version history for the portable C++ selection rules. See the
 [component changelog index](../../CHANGELOG.md) and [versioning policy](../versioning.md).
 
+## 0.3.2
+
+- Repeated entries for the same identified track now count once in weighted shuffle, even when cooldown is disabled.
+
 ## 0.3.0
 
 - Require explicit manual forward-transition attribution for immediate early-skip feedback.

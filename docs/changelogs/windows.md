@@ -3,6 +3,11 @@
 Version history for the Windows AIMP plugin, newest first. See the
 [component changelog index](../../CHANGELOG.md) and [versioning policy](../versioning.md).
 
+## 0.22.0
+
+- Windows shows paths and file sizes for matching titles and uses AIMP file information when a playlist path is missing.
+- Repeated entries for the same identified track now count once in weighted shuffle, even when cooldown is disabled.
+
 ## 0.21.0
 
 - Follow AIMP repeat settings and show weighted playlist progress.

@@ -4,6 +4,14 @@ Local preview build history for the Android companion, newest first. See the
 [component changelog index](../../CHANGELOG.md) and [versioning policy](../versioning.md).
 These entries do not imply published GitHub releases.
 
+## 0.19.0 (versionCode 25)
+
+- Android can briefly play unresolved tracks to identify them, then return to the original song and position. Choose Manual or Automatic scan under Settings → Playback → Track identification.
+- The Player notice opens tracks that need review. The file picker shows folders, sizes and durations.
+- Android remembers manual file choices across playlist reloads. Identical copies can share one weight automatically or through **Same track · share weight**.
+- Repeated entries for the same identified track now count once in weighted shuffle, even when cooldown is disabled.
+- Batch scans follow the original track through AIMP Shuffle reorders and skip unconfirmed entries.
+
 ## 0.18.1 (versionCode 24)
 
 - Keep the Player layout stable when AIMP is paused and remove the bottom Open AIMP shortcut.

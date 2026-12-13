@@ -1,5 +1,3 @@
-# IgnorantShuffle Core v0.3.1
+# IgnorantShuffle Core v0.3.2
 
-- Share the optional qualified-listen cooldown preference between Windows and Android.
-
-The core is bundled in Windows **0.19.1** and Android **0.15.0**; it has no separate runtime download.
+- Repeated entries for the same identified track now count once in weighted shuffle, even when cooldown is disabled.
