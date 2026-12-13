@@ -15,6 +15,7 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
     private val handler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val store = MusicFolderStore(context)
+    private val identification = context.getSharedPreferences("identification", Context.MODE_PRIVATE)
     private var matcher = LibraryMatcher(emptyList())
     var config by mutableStateOf(FolderConfig()); private set
     var files by mutableStateOf(emptyList<LibraryFile>()); private set
@@ -28,14 +29,14 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
     private data class ImportRequest(val root: String?, val text: String)
     private var pendingImport: ImportRequest? = null
     private data class Snapshot(val config: FolderConfig, val files: List<LibraryFile>,
-        val values: Map<String, Map<String, Double>>, val note: String)
+        val values: Map<String, Map<String, Double>>, val note: String, val checkCopies: Boolean = false)
 
     init {
         worker.execute {
             try {
                 val saved = store.load()
-                handler.post { config = saved.first; files = saved.second; matcher = LibraryMatcher(files) }
-                complete(Snapshot(saved.first, saved.second, readRoots(saved.first), "Music folders loaded"))
+                handler.post { config = saved.first; files = saved.second; matcher = LibraryMatcher(files, config) }
+                complete(Snapshot(saved.first, saved.second, readRoots(saved.first), "Music folders loaded", checkCopies = true))
             } catch (e: Exception) { failed("Load music folders", e) }
         }
     }
@@ -69,7 +70,7 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
             observed[track.observationKey] = audio
             val match = matcher.match(track, config.links, audio)
             val file = matcher.file(match) ?: continue
-            updated.updateLink(track, audio, file.id)
+            if (!match.groupOnly) updated.updateLink(track, audio, file.id)
             results.add(IdentifiedFile(track.title, filePath(file), match.description, match.saved))
         }
         persist(config.copy(links = updated))
@@ -79,7 +80,7 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         val before = match(track)
         if (details(track) != audio) observed[track.observationKey] = audio
         val after = match(track)
-        if (!blocked && after.path != null && (track.playlistSlot != null || before.path == null)) {
+        if (!blocked && !after.groupOnly && after.path != null && (track.playlistSlot != null || before.path == null)) {
             val id = matcher.file(after)?.id
             val owner = track.aimpLink ?: track.playlistSlot ?: track.linkKey
             if (id != null && (config.links[owner] != id ||
@@ -102,25 +103,38 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
     private fun fileLabel(file: LibraryFile) = listOf(filePath(file), file.details).filter { it.isNotBlank() }.joinToString(" · ")
     fun description(track: Track): String {
         val match = match(track)
-        return matcher.file(match)?.let(::fileLabel) ?: match.description
+        val file = matcher.file(match) ?: return match.description
+        val members = matcher.groups.members(file)
+        if (members.size == 1) return fileLabel(file)
+        val weights = members.mapNotNull { values[it.root]?.get(it.path) }.distinct()
+        val conflict = if (weights.size > 1) " · using lowest saved weight ${weights.min()}" else ""
+        val label = if (match.groupOnly) "Shared weight" else fileLabel(file) + " · shared weight"
+        return "$label (${members.size} files)$conflict"
     }
-    fun statisticsKey(track: Track): String = match(track).let {m ->m.path?.let {PortableStatistics.identity(m.root,it)}?:track.key}
+    fun members(track: Track) = matcher.file(match(track))?.let(matcher.groups::members).orEmpty()
+    fun groupSize(file: LibraryFile) = matcher.groups.members(file).size
+    private fun canonical(track: Track) = matcher.canonical(match(track))
+    fun statisticsKey(track: Track): String = canonical(track).let {m ->m.path?.let {PortableStatistics.identity(m.root,it)}?:track.key}
     fun statisticsRoots(): Pair<List<StatisticsRoot>,(String,String,String)->FileMatch> {
-        val snapshot=LibraryMatcher(files);val links=config.links.toMap()
+        val snapshot=matcher;val links=config.links.toMap()
         return config.roots.map {StatisticsRoot(it.uri,store.documents(Uri.parse(it.uri),32*1024*1024))} to
-            {key: String,title: String,artist: String ->snapshot.match(key,null,title,artist,links)}
+            {key: String,title: String,artist: String ->snapshot.canonical(snapshot.match(key,null,title,artist,links))}
     }
     fun pickerFailed(exception: Throwable) { status = "Music-folder selection failed: ${exception.message}"; event(status); changed() }
-    fun effective(tracks: List<Track>, unresolved: MutableList<Track>? = null): Map<String, Double> = buildMap {
+    fun effective(tracks: List<Track>, unresolved: MutableList<Track>? = null,
+        identities: MutableMap<String, String>? = null): Map<String, Double> = buildMap {
         tracks.forEach { track -> val match = match(track)
             if (match.path == null) unresolved?.add(track)
-            match.path?.let { this@FolderWeightsController.values[match.root]?.get(it) }?.let { put(track.key, it) }
+            matcher.file(match)?.let { file ->
+                identities?.put(track.key, matcher.groups.leader(file).id)
+                matcher.groups.weight(file, this@FolderWeightsController.values)?.let { put(track.key, it) }
+            }
         }
     }
-    fun adjustment(track: Track): Double? = match(track).let { m -> m.path?.let { adjustments[m.root]?.get(it)?.minus(1.0) } }
+    fun adjustment(track: Track): Double? = canonical(track).let { m -> m.path?.let { adjustments[m.root]?.get(it)?.minus(1.0) } }
     fun seedAdjustments(scores: Map<Track,Double>) {
         val candidates=scores.mapNotNull { (track,score) ->
-            val m=match(track);m.path?.let { Triple(m.root,it,score) }
+            val m=canonical(track);m.path?.let { Triple(m.root,it,score) }
         }.filter { (root,path,_) -> adjustments[root]?.containsKey(path)!=true }
         if(candidates.isEmpty())return
         worker.execute {
@@ -135,7 +149,7 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         }
     }
     fun editAdjustment(track: Track, value: Double?, fallback: Double, delta: Double = 0.0, limit: Double) {
-        val match=match(track);val path=match.path ?: error("Link this track to a music file first")
+        val match=canonical(track);val path=match.path ?: error("Link this track to a music file first")
         worker.execute {
             try {
                 val docs=SavedAdjustments.documents(store.documents(Uri.parse(match.root)))
@@ -148,12 +162,30 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         }
     }
     private fun complete(snapshot: Snapshot) {
+        val automatic = identification.getString("mode", null) == IdentificationMode.AUTOMATIC.name
+        // Revalidate previously confirmed copies on reindex even after leaving Automatic mode.
+        val previous = if (snapshot.checkCopies && !automatic) files.filter { it.digest != null }.mapTo(hashSetOf()) { it.id }
+            else emptySet()
+        val candidates = if (!snapshot.checkCopies) emptyList() else snapshot.files.filter {
+            snapshot.config.groups[it.id] == null && (automatic || it.id in previous)
+        }
+        val sizes = candidates.groupingBy { it.bytes }.eachCount()
+        val pending = candidates.filter { it.digest == null && it.bytes != null && sizes.getValue(it.bytes) > 1 }
+        val checked = if (pending.isEmpty()) emptyMap() else {
+            handler.post { status = "Checking ${pending.size} files for identical copies" }
+            store.fingerprint(candidates).associateBy { it.id }
+        }
+        val unreadable = pending.count { checked[it.id]?.digest == null }
+        val indexed = if (checked.isEmpty()) snapshot.files else snapshot.files.map { checked[it.id] ?: it }
+        if (indexed != snapshot.files) store.save(snapshot.config, indexed)
+        val nextMatcher = LibraryMatcher(indexed, snapshot.config)
         val learned=snapshot.config.roots.associate { root -> root.uri to SharedWeightFile.read(SavedAdjustments.documents(store.documents(Uri.parse(root.uri)))) }
         handler.post {
         adjustments=learned
-        config = snapshot.config; files = snapshot.files; values = snapshot.values
-        matcher = LibraryMatcher(files); busy = false; error = null
+        config = snapshot.config; files = indexed; values = snapshot.values
+        matcher = nextMatcher; busy = false; error = null
         status = "${snapshot.note}; ${files.size} files; ${values.values.sumOf { it.size }} saved weights"
+        if (unreadable > 0) status += " · $unreadable files could not be compared"
         event(status); changed()
         pendingImport?.let { request ->
             pendingImport = null
@@ -188,7 +220,7 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         val allFiles = files.filter { it.root != root.uri } + indexed
         val weights = SharedWeightFile.edit(store.documents(uri)) { }
         store.save(next, allFiles)
-        Snapshot(next, allFiles, values + (root.uri to weights), "Music folder added")
+        Snapshot(next, allFiles, values + (root.uri to weights), "Music folder added", checkCopies = true)
     }
     fun reload(rescan: Boolean = false) {
         // onResume can run before the initial load posts its result to the main
@@ -200,7 +232,7 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
             } } else files
             val weights = readRoots(config)
             if (rescan) store.save(config, indexed)
-            Snapshot(config, indexed, weights, if (rescan) "Music folders reindexed" else "Weights reloaded")
+            Snapshot(config, indexed, weights, if (rescan) "Music folders reindexed" else "Weights reloaded", checkCopies = true)
         }
     }
     fun selectTransferRoot(root: String) = launch("Selecting import/export folder") {
@@ -223,17 +255,41 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
             Snapshot(next, files, values, "File link saved")
         }
     }
+    fun share(track: Track, ids: Set<String>) {
+        val selected = files.filter { it.id in ids }
+        if (selected.size < 2) return
+        val audio = details(track)
+        launch("Sharing weight") {
+            val grouped = matcher.groups.change(selected, split = false)
+            val index = LibraryMatcher(files, grouped)
+            val resolved = index.file(index.match(track, grouped.links, audio))
+            val next = if (resolved != null && index.groups.leader(resolved) == index.groups.leader(selected.first()))
+                grouped else grouped.withLink(track, audio, selected.first().id)
+            store.save(next, files)
+            Snapshot(next, files, values, "Files share one shuffle weight")
+        }
+    }
+    fun separate(track: Track) {
+        val copies = members(track)
+        if (copies.size < 2) return
+        launch("Separating files") {
+            val next = matcher.groups.change(copies, split = true)
+            store.save(next, files)
+            Snapshot(next, files, values, "Files now use independent weights")
+        }
+    }
     fun edit(track: Track, value: Double?) {
         val match = match(track)
         val path = match.path ?: error("Link this playlist entry to a music file first")
         val audio = details(track)
-        val identified = if (value != null && (track.playlistSlot != null || hasLink(track) ||
+        val copies = members(track)
+        val identified = if (!match.groupOnly && value != null && (track.playlistSlot != null || hasLink(track) ||
             matcher.match(track, config.links).path == null)) matcher.file(match) else null
         launch("Saving weight: $path") {
             val next = if (identified == null) config else config.withLink(track, audio, identified.id)
             if (next != config) store.save(next, files)
-            val updated = SharedWeightFile.edit(store.documents(Uri.parse(match.root))) { if (value == null) it.remove(path) else it[path] = value }
-            Snapshot(next, files, values + (match.root to updated), "Weight saved in music root")
+            val updated = editCopies(copies, value) { store.documents(Uri.parse(it)) }
+            Snapshot(next, files, values + updated, "Weight saved for ${copies.size} file(s)")
         }
     }
     fun import(text: String) {

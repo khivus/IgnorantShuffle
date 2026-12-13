@@ -87,7 +87,7 @@ class AimpController(private val context: Context) {
     val finiteCycle get() = automatic && automaticPlaybackAllowed() && model.finiteCycle
     private var playlistFinished by mutableStateOf(false)
     val cycleFinished get() = playlistFinished
-    val remainingEligible get() = tracks.filter(model::eligible).map { it.key }.distinct().count { it !in model.played }
+    val remainingEligible get() = model.eligibleCount(false)
     var aimpShuffle by mutableStateOf(AimpShuffleMode.UNKNOWN); private set
     private var native: MediaController? = null
     private var callback: MediaController.Callback? = null
@@ -685,7 +685,7 @@ class AimpController(private val context: Context) {
             reactive.reset(); handler.removeCallbacks(reactivePoll)
         } else if (react && (!pending || reactive.correcting) &&
             reactive.shouldObserve(preferences.reactivePlayback, current?.let {
-                model.eligible(it) && (!finiteCycle || it.key == model.currentKey || it.key !in model.played)
+                model.eligible(it) && (!finiteCycle || it.key == model.currentKey || !model.alreadyPlayed(it))
             })) {
             val target = reactive.roll?.choice?.track
             if (target != null && tracks.none { it.key == target.key }) {
@@ -767,7 +767,7 @@ class AimpController(private val context: Context) {
         }
         updatePreview("Playback/catalog observation")
         if (finiteCycle && !passCompleted && model.tracks.any(model::eligible) &&
-            model.tracks.filter(model::eligible).all { it.key in model.played }) {
+            remainingEligible == 0) {
             passCompleted = true; statistics.shuffle("pass_completed")
         }
         if (rearm || commandConfirmed) scheduleTimer()
@@ -810,6 +810,7 @@ class AimpController(private val context: Context) {
     fun changeIdentificationMode(mode: IdentificationMode) {
         identificationSettings.edit { putString("mode", mode.name) }
         identificationMode = mode
+        if (mode == IdentificationMode.AUTOMATIC) folder.reload()
         autoChecked = false
         scheduleIdentification()
     }
@@ -901,7 +902,9 @@ class AimpController(private val context: Context) {
 
     private fun applyWeights(preservePreview: Boolean = false) {
         val unknown = mutableListOf<Track>()
-        val effective = folder.effective(tracks, unknown)
+        val identities = mutableMapOf<String, String>()
+        val effective = folder.effective(tracks, unknown, identities)
+        model.identities(identities)
         unresolved = if (folder.active && folder.files.isNotEmpty()) unknown else emptyList()
         if (weights != effective || model.settings != settings) {
             weights = effective; model.configure(settings, weights, preservePreview)
@@ -941,6 +944,7 @@ class AimpController(private val context: Context) {
     fun linkFile(track: Track, path: String?) { folder.link(track, path) }
     fun weightSource(track: Track): String {
         val path = folder.match(track).path
+        if (folder.members(track).size > 1) return if (track.key in weights) "Shared weight" else "Shared default"
         return when {
             path != null && folder.values[folder.match(track).root]?.containsKey(path) == true -> "Music root Ã‚Â· $path"
             else -> "Default"
@@ -1311,7 +1315,7 @@ class AimpController(private val context: Context) {
         }
     }
 
-    val passCount get() = tracks.filter(model::eligible).map { it.key }.distinct().count { it in model.played }
+    val passCount get() = model.eligibleCount(true)
     fun savedEvents(): List<String> = journal.contents().lineSequence().filter(String::isNotBlank).toList()
     private var reference by mutableStateOf<AimpSessionReport?>(null)
     var sessionReport by mutableStateOf(""); private set
@@ -1357,7 +1361,7 @@ class AimpController(private val context: Context) {
         appendLine("Music folder: ${folder.config}; busy=${folder.busy}; error=${folder.error}; ${folder.status}")
         (if (full) tracks else tracks.take(20)).forEach { appendLine("TRACK $it key=${it.key} weight=${weight(it)} source=${weightSource(it)} fileMatch=${folder.match(it)}") }
         if (!full && tracks.size > 20) appendLine("Queue truncated in summary; export full log for every track")
-        appendLine("Queue: ${tracks.size}; explicit weights: ${weights.size}; current-pass starts: ${model.played.size}")
+        appendLine("Queue: ${tracks.size}; explicit weights: ${weights.size}; current-pass starts: ${passCount}")
         appendLine("Weighted shuffle enabled: $automatic; AIMP shuffle=$aimpShuffle; $automaticStatus")
         appendLine("Experimental combined playback: ${preferences.reactivePlayback}; settle=${preferences.correctionDelayMs}ms; override=${ReactivePlayback.OVERRIDE_MS}ms; pauseGrace=${ReactivePlayback.PAUSE_GRACE_MS}ms")
         appendLine(if (preferences.reactivePlayback) "Timed track-end switches plus early AIMP-skip corrections."

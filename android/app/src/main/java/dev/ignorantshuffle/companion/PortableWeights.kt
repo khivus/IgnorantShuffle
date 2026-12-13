@@ -46,16 +46,17 @@ fun readableSize(bytes: Long): String {
 data class AudioDetails(val durationMs: Long? = null, val album: String = "", val artist: String = "", val uri: String? = null)
 
 data class LibraryFile(val path: String, val uri: String, val title: String, val artist: String, val root: String = "",
-    val bytes: Long? = null, val durationMs: Long? = null, val album: String = "", val year: String = "", val bitrate: Long? = null) {
+    val bytes: Long? = null, val durationMs: Long? = null, val album: String = "", val year: String = "", val bitrate: Long? = null,
+    val digest: String? = null) {
     val details get() = listOfNotNull(
         durationMs?.let { String.format(Locale.ROOT, "%d:%02d", it / 60000, it / 1000 % 60) },
         bytes?.let(::readableSize), bitrate?.let { "${(it + 500) / 1000} kbps" }
     ).joinToString(" · ")
     val id get() = if (root.isEmpty()) path else "$root|$path"
 }
-data class FileMatch(val path: String?, val description: String, val root: String = "", val saved: Boolean = false)
+data class FileMatch(val path: String?, val description: String, val root: String = "", val saved: Boolean = false, val groupOnly: Boolean = false)
 data class FolderConfig(val roots: List<MusicRoot> = emptyList(), val links: Map<String, String> = emptyMap(),
-    val transferRoot: String? = null) {
+    val transferRoot: String? = null, val groups: Map<String, String> = emptyMap()) {
     val root get() = transferRoot?.takeIf { selected -> roots.any { it.uri == selected } } ?: roots.firstOrNull()?.uri
     val label get() = roots.firstOrNull { it.uri == root }?.label ?: "No music folders selected"
 }
@@ -108,7 +109,12 @@ private fun storagePath(value: String): String? {
     return "$prefix/${id.substringAfter(':')}"
 }
 
-class LibraryMatcher(files: List<LibraryFile>) {
+class LibraryMatcher(files: List<LibraryFile>, private val config: FolderConfig = FolderConfig()) {
+    val groups = FileGroups(files, config)
+    fun canonical(match: FileMatch): FileMatch {
+        val leader = file(match)?.let(groups::leader) ?: return match
+        return match.copy(path = leader.path, root = leader.root)
+    }
     private val paths = files.associateBy { it.id }
     fun file(match: FileMatch) = match.path?.let { paths[if (match.root.isEmpty()) it else "${match.root}|$it"] }
     private val uris = files.groupBy { it.uri }
@@ -133,7 +139,7 @@ class LibraryMatcher(files: List<LibraryFile>) {
                 return saved(row)
             if (evidence != null) {
                 val recording = links[evidence]
-                if (!recording.isNullOrEmpty()) return saved(recording)
+                if (!recording.isNullOrEmpty() && config.groups[recording] != "") return saved(recording)
             }
         }
         return match(track.key,track.uri,track.title,track.artist,emptyMap(),track.bytes,track.mediaId,details)
@@ -150,7 +156,8 @@ class LibraryMatcher(files: List<LibraryFile>) {
         val performer = details.artist.ifBlank { artist }
         val tagged = tags[metadata(title, performer)].orEmpty()
         val duration = details.durationMs?.takeIf { it > 0 }
-        val byTitle = (performer.isBlank() || tagged.isEmpty()) && (duration != null || bytes != null)
+        val byTitle = performer.isBlank() && titles[normalized(title)].orEmpty().size > 1 ||
+            (performer.isBlank() || tagged.isEmpty()) && (duration != null || bytes != null)
         val candidates = if (byTitle) titles[normalized(title)].orEmpty().filter {
             performer.isBlank() || it.artist.isBlank() || normalized(it.artist) == normalized(performer)
         } else tagged
@@ -160,6 +167,11 @@ class LibraryMatcher(files: List<LibraryFile>) {
             (bytes == null || file.bytes == null || file.bytes == bytes) &&
             (duration == null || file.durationMs == null || kotlin.math.abs(file.durationMs - duration) <= 1000) &&
             (details.album.isBlank() || file.album.isBlank() || normalized(file.album) == normalized(details.album))
+        }
+        if (possible.size > 1) {
+            val leader = groups.leader(possible.first())
+            if (possible.all { groups.leader(it) == leader })
+                return FileMatch(leader.path, "Shared weight", leader.root, groupOnly = true)
         }
         val file = possible.singleOrNull()
         if (file != null) {

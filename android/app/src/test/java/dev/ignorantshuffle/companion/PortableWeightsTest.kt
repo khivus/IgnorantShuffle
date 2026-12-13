@@ -164,6 +164,47 @@ class PortableWeightsTest {
         assertNull(matcher.match(track.copy(mediaId = "different"), saved.links, audio).path)
     }
 
+    @Test fun hashesOnlyConfirmCompleteIdenticalStreamsAndCanBeOverridden() {
+        val files = (1..6).map { LibraryFile("$it.mp3", "$it", "Song", "Artist", "root",
+            if (it == 6) 10L else 3L) }
+        val hashed = fingerprintCopies(files) {
+            when (it.uri) {
+                "1", "2" -> "abc".byteInputStream()
+                "3" -> "xyz".byteInputStream()
+                "4" -> "ab".byteInputStream()
+                "5" -> throw java.io.IOException()
+                else -> throw AssertionError()
+            }
+        }
+        assertEquals(3, hashed.count { it.digest != null })
+        assertEquals(hashed.take(3), fingerprintCopies(hashed.take(3)) { throw AssertionError() })
+        val track = Track(0, "row", null, "Song", "Artist")
+        val two = hashed.take(2)
+        val index = LibraryMatcher(two)
+        assertTrue(index.match(track, emptyMap()).groupOnly)
+        assertNull(LibraryMatcher(hashed).match(track, emptyMap()).path)
+        val split = index.groups.change(two, true)
+        val separate = LibraryMatcher(two, split)
+        assertNull(separate.match(track, emptyMap()).path)
+        val joined = separate.groups.change(files.take(3), false)
+        val merged = LibraryMatcher(files.take(3), joined)
+        assertTrue(merged.match(track, emptyMap()).groupOnly)
+        assertEquals(0.0, merged.groups.weight(files.first(), mapOf("root" to mapOf("1.mp3" to 10.0, "3.mp3" to 0.0))))
+    }
+
+    @Test fun groupEditsAcrossRootsRollbackAndResetTogether() {
+        val roots = listOf("a", "b").associateWith { Documents().apply { initial("1\tSong.mp3\n") } }
+        val files = roots.keys.map { LibraryFile("Song.mp3", it, "Song", "", it) }
+        roots.getValue("b").corruptWrite = true
+        assertTrue(runCatching { editCopies(files, 10.0, roots::getValue) }.isFailure)
+        roots.values.forEach { assertEquals(1.0, SharedWeightFile.read(it)["Song.mp3"]) }
+        roots.getValue("b").corruptWrite = false
+        editCopies(files, 10.0, roots::getValue)
+        roots.values.forEach { assertEquals(10.0, SharedWeightFile.read(it)["Song.mp3"]) }
+        editCopies(files, null, roots::getValue)
+        roots.values.forEach { assertTrue(SharedWeightFile.read(it).isEmpty()) }
+    }
+
     private class Documents : WeightDocuments {
         data class Entry(var name: String, var text: String)
         val entries = linkedMapOf<String, Entry>()

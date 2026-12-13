@@ -30,6 +30,7 @@ class MusicFolderStore(private val context: Context) {
     fun label(tree: Uri): String = requireNotNull(resolver.query(root(tree), arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)).use {
         check(it.moveToFirst()) { "Music folder is unavailable" }; it.getString(0)
     }
+    fun fingerprint(files: List<LibraryFile>) = fingerprintCopies(files) { resolver.openInputStream(Uri.parse(it.uri)) }
     fun load(): Pair<FolderConfig, List<LibraryFile>> {
         if (!cache.baseFile.exists() && !File(cache.baseFile.path + ".bak").exists()) return FolderConfig() to emptyList()
         val json = JSONObject(cache.openRead().bufferedReader().use { it.readText() })
@@ -43,22 +44,24 @@ class MusicFolderStore(private val context: Context) {
         val links = json.getJSONObject("links").let { obj -> obj.keys().asSequence().associateWith {
             if (version == 1) "${roots.firstOrNull()?.uri}|${obj.getString(it)}" else obj.getString(it)
         } }
-        val config = FolderConfig(roots, links, json.optString("transferRoot").takeIf { it.isNotBlank() })
+        val groups = json.optJSONObject("groups") ?: JSONObject()
+        val config = FolderConfig(roots, links, json.optString("transferRoot").takeIf { it.isNotBlank() },
+            groups.keys().asSequence().associateWith { groups.getString(it) })
         val files = json.getJSONArray("files")
         return config to (0 until files.length()).map { i -> files.getJSONObject(i).let {
             val path = it.getString("path"); require(PortableWeights.relative(path)) { "Invalid cached relative path" }
             LibraryFile(path, it.getString("uri"), it.getString("title"), it.getString("artist"),
                 if (version == 1) roots.first().uri else it.getString("root"), it.optLong("bytes").takeIf { size -> size > 0 },
                 it.optLong("duration").takeIf { ms -> ms > 0 }, it.optString("album"), it.optString("year"),
-                it.optLong("bitrate").takeIf { rate -> rate > 0 })
+                it.optLong("bitrate").takeIf { rate -> rate > 0 }, it.optString("digest").takeIf { hash -> hash.length == 44 })
         } }
     }
     fun save(config: FolderConfig, files: List<LibraryFile>) {
         val json = JSONObject().put("version", 2).put("transferRoot", config.root.orEmpty())
             .put("roots", JSONArray().apply { config.roots.forEach { put(JSONObject().put("uri", it.uri).put("label", it.label)) } })
-            .put("links", JSONObject(config.links)).put("files", JSONArray().apply {
+            .put("groups", JSONObject(config.groups)).put("links", JSONObject(config.links)).put("files", JSONArray().apply {
                 files.forEach { put(JSONObject().put("path", it.path).put("uri", it.uri).put("title", it.title).put("artist", it.artist).put("root", it.root).put("bytes", it.bytes)
-                    .put("duration", it.durationMs).put("album", it.album).put("year", it.year).put("bitrate", it.bitrate)) }
+                    .put("duration", it.durationMs).put("album", it.album).put("year", it.year).put("bitrate", it.bitrate).put("digest", it.digest)) }
             })
         val stream = cache.startWrite()
         try { stream.write(json.toString().toByteArray(Charsets.UTF_8)); cache.finishWrite(stream) }

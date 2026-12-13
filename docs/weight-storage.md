@@ -23,11 +23,30 @@ per line (or use **Add...**), and click **Apply / reload**. On Android, open
 system folder picker. Use **Reindex files** after upgrading to read durations, albums,
 file sizes, release years and bitrates.
 
-Separate paths have independent weights, even for identical copies. Repeated
-references to one file share its weight. Windows shows paths and available byte
-counts for matching labels. Android checks file locations and compares available
-sizes, albums and durations for matching titles and artists. Equal sizes alone
-cannot prove two files are identical.
+Repeated references to the same identified file count once in weighted shuffle
+on both platforms. All playlist rows remain available for manual playback.
+Windows keeps different paths independent.
+
+On Android, **Automatic scan** compares the SHA-256 hashes of same-size files
+in your indexed music folders. Matching copies share one shuffle chance,
+cooldown and finite-pass entry. Hashes are cached on this device. Use
+**Reindex files** after replacing audio. Unknown sizes and incomplete reads
+cannot establish a match. If several versions still fit AIMP's playback
+details, the app asks you to choose.
+
+In **Playlist**, choose **Select manually** or expand a row and open
+**Change file link**. Tap **Same track · share weight**, select the files
+and confirm **Share weight**. This works even for different encodings and
+merges any groups containing the selected files. **Separate all** restores
+independent weights and prevents automatic regrouping. These choices stay
+on this device across updates.
+
+The lowest explicit weight in a group applies, including zero. If none is
+saved, the default applies. Grouping alone leaves existing values intact.
+Editing or resetting the weight changes every member's entry in its music
+folder. Separating later keeps the latest values. Cross-folder edits attempt
+to restore earlier writes if another folder fails. Check the files if the app
+reports a partial update.
 
 The Android **Player** notice opens **Playlist** with unmatched entries first.
 Use **Play to identify** for one entry or **Identify all unresolved tracks**

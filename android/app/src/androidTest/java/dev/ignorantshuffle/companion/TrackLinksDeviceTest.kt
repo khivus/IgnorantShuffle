@@ -30,5 +30,18 @@ class TrackLinksDeviceTest : InstrumentationTestCase() {
         assertEquals(config.links, restored.links)
         val matcher = LibraryMatcher(index)
         assertEquals(files.map { it.path }, queue(34).map { matcher.match(it, restored.links).path })
+
+        val copies = fingerprintCopies(files.map { it.copy(bytes = 3) }) { "abc".byteInputStream() }
+        store.save(config, copies)
+        val (cached, hashed) = store.load()
+        assertEquals(copies, hashed)
+        val grouped = FileGroups(hashed, cached)
+        assertEquals(2, grouped.members(hashed.first()).size)
+        val split = grouped.change(hashed, split = true)
+        store.save(split, hashed)
+        assertEquals(1, FileGroups(hashed, store.load().first).members(hashed.first()).size)
+        val manual = FileGroups(files, split).change(files, split = false)
+        store.save(manual, files)
+        assertEquals(2, FileGroups(files, store.load().first).members(files.first()).size)
     }
 }

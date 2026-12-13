@@ -411,7 +411,7 @@ private fun PlaylistPage(m: AimpController, edit: (Track) -> Unit) {
                                 }
                                 OutlinedButton(onClick = { linking = track }, enabled = m.ready()) { Text("Select manually") }
                             }
-                        } else if ((repeated[track.title] ?: 0) > 1) {
+                        } else if ((repeated[track.title] ?: 0) > 1 || m.folder.members(track).size > 1) {
                             Text(m.folder.description(track), style = MaterialTheme.typography.bodySmall)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -492,9 +492,9 @@ private fun ShufflePage(m: AimpController, chooseMusicFolder: () -> Unit, import
                     style = MaterialTheme.typography.bodySmall)
                 IdentificationMode.entries.forEach { mode ->
                     Row(Modifier.fillMaxWidth().selectable(selected = m.identificationMode == mode,
-                        enabled = !m.scanning, role = Role.RadioButton, onClick = { m.changeIdentificationMode(mode) })
+                        enabled = !m.scanning && !m.folder.busy, role = Role.RadioButton, onClick = { m.changeIdentificationMode(mode) })
                         .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = m.identificationMode == mode, onClick = null, enabled = !m.scanning)
+                        RadioButton(selected = m.identificationMode == mode, onClick = null, enabled = !m.scanning && !m.folder.busy)
                         Column(Modifier.padding(start = 12.dp)) {
                             Text(mode.label, style = MaterialTheme.typography.titleSmall)
                             Text(mode.help, style = MaterialTheme.typography.bodySmall)
@@ -977,6 +977,9 @@ private fun WeightPreset(selected: Boolean,onClick: () -> Unit,modifier: Modifie
 @Composable
 private fun FileLinkDialog(m: AimpController, track: Track, edit: (Track) -> Unit, close: () -> Unit) {
     var search by remember(track.key) { mutableStateOf(track.title) }
+    var sharing by remember(track.key) { mutableStateOf(false) }
+    var selected by remember(track.key) { mutableStateOf(emptySet<String>()) }
+    val members = m.folder.members(track)
     val audio = m.folder.details(track)
     val match = m.folder.match(track)
     val files = remember(search, m.folder.files, audio, match) {
@@ -1007,6 +1010,17 @@ private fun FileLinkDialog(m: AimpController, track: Track, edit: (Track) -> Uni
                     if (track.sessionOnly) Text("This link is saved on this device. If AIMP gives both tracks identical details, keep their playlist order unchanged.",
                         style = MaterialTheme.typography.bodySmall)
                 }
+                if (sharing) {
+                    Text("Select copies of this track. Existing groups will merge. The lowest saved weight applies until you edit all copies together.",
+                        style = MaterialTheme.typography.bodySmall)
+                } else {
+                    FilledTonalButton(onClick = {
+                        selected = members.map { it.id }.toSet()
+                        sharing = true
+                    }, enabled = m.ready() && m.folder.files.size > 1) { Text("Same track · share weight") }
+                    if (members.size > 1) TextButton(onClick = { m.folder.separate(track); close() },
+                        enabled = m.ready()) { Text("Separate all ${members.size} files") }
+                }
                 if (m.folder.busy) Text(m.folder.status, style = MaterialTheme.typography.bodySmall)
                 else if (files.isNotEmpty() && files.none { it.durationMs != null }) {
                     Text("Refresh your music folders to read durations and albums.", style = MaterialTheme.typography.bodySmall)
@@ -1018,8 +1032,18 @@ private fun FileLinkDialog(m: AimpController, track: Track, edit: (Track) -> Uni
                     singleLine = true, modifier = Modifier.fillMaxWidth())
             }
             itemsIndexed(files, key = { _, file -> file.id }) { _, file ->
-                OutlinedCard(onClick = { m.linkFile(track, file.id); close() }, enabled = m.ready(), modifier = Modifier.fillMaxWidth()) {
+                OutlinedCard(onClick = {
+                    if (sharing) selected = if (file.id in selected) selected - file.id else selected + file.id
+                    else { m.linkFile(track, file.id); close() }
+                }, enabled = m.ready(), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (sharing) {
+                            val saved = m.folder.values[file.root]?.get(file.path)
+                            val size = m.folder.groupSize(file)
+                            Text((if (file.id in selected) "☑ Selected" else "☐ Select") +
+                                " · ${saved?.let { "Weight $it" } ?: "Default"}" +
+                                (if (size > 1) " · $size linked files" else ""), color = MaterialTheme.colorScheme.primary)
+                        }
                         Text(file.path.substringAfterLast('/'), style = MaterialTheme.typography.titleSmall)
                         if (file.details.isNotBlank()) Text(file.details, color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.labelLarge)
@@ -1031,8 +1055,13 @@ private fun FileLinkDialog(m: AimpController, track: Track, edit: (Track) -> Uni
             }
             if (files.isEmpty()) item { Text("No files match. Clear the search or reindex your folder.") }
         }
-    }, confirmButton = { TextButton(onClick = close) { Text("Close") } }, dismissButton = {
-        if (m.folder.hasLink(track))
+    }, confirmButton = {
+        if (sharing) Button(onClick = { m.folder.share(track, selected); close() },
+            enabled = selected.size >= 2 && m.ready()) { Text("Share weight (${selected.size})") }
+        else TextButton(onClick = close) { Text("Close") }
+    }, dismissButton = {
+        if (sharing) TextButton(onClick = { sharing = false }) { Text("Cancel") }
+        else if (m.folder.hasLink(track))
             TextButton(onClick = { m.linkFile(track, null); close() }, enabled = m.ready()) { Text("Automatic match") }
     })
 }

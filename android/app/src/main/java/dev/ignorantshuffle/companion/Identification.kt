@@ -5,7 +5,7 @@ import kotlin.math.abs
 enum class IdentificationMode(val label: String, val help: String) {
     PASSIVE("Passive", "Learn during normal playback. You can still check one track at a time."),
     MANUAL("Manual scan", "Use Identify all in Playlist when you’re ready."),
-    AUTOMATIC("Automatic scan", "Briefly play unresolved tracks when a playlist loads, even if playback is paused.")
+    AUTOMATIC("Automatic scan", "Compare same-size files and share one weight for identical copies. Briefly play unresolved tracks when a playlist loads, even if playback is paused.")
 }
 
 data class ProbeSample(val row: Long, val mediaId: String?, val title: String, val audio: AudioDetails,

@@ -146,6 +146,42 @@ class ShuffleModel(private val planner: Planner, private val nativeLearning: Boo
     var currentKey: String? = null; private set
     val recent = mutableListOf<String>()
     val played = linkedSetOf<String>()
+    private var aliases = emptyMap<String, String>()
+    private var knownFiles = emptyMap<String, String>()
+    private var pool = emptyList<Track>()
+    private fun representative(key: String) = aliases[key] ?: key
+    private fun playedKeys() = played.mapTo(linkedSetOf(), ::representative)
+    fun alreadyPlayed(track: Track) = representative(track.key) in playedKeys()
+    fun eligibleCount(playedOnly: Boolean): Int {
+        val used = playedKeys()
+        return pool.count { eligible(it) && (it.key in used) == playedOnly }
+    }
+
+    // Keep transport, explicit queue and history row-specific. Project only shuffle draws.
+    fun identities(files: Map<String, String>) {
+        val currentRows = tracks.mapTo(hashSetOf()) { it.key }
+        val leaders = mutableMapOf<String, String>()
+        val next = mutableMapOf<String, String>()
+        pool = tracks.filter { track ->
+            val identity = files[track.key]?.let { "file:$it" }
+                ?: track.uri?.takeIf { it.isNotBlank() }?.let { "uri:$it" } ?: track.key
+            val key = leaders.getOrPut(identity) { track.key }
+            if (track.key != key) next[track.key] = key
+            key == track.key
+        }.distinctBy { it.key }
+        // Keep a played copy on cooldown if its row disappears while a sibling remains.
+        val retained = mutableMapOf<String, String>()
+        for ((key, file) in knownFiles) {
+            if (key !in files && key !in currentRows && (key in played || key in recent)) {
+                retained[key] = file
+                leaders["file:$file"]?.let { next[key] = it }
+            }
+        }
+        knownFiles = retained + files
+        if (aliases != next) invalidatePreview()
+        aliases = next
+        balanceMean = ListeningBalance.mean(playCounts, pool)
+    }
     private val timeline = mutableListOf<String>()
     private var cursor = -1
     private var navigation: Int? = null
@@ -172,7 +208,7 @@ class ShuffleModel(private val planner: Planner, private val nativeLearning: Boo
         if (balanced == enabled && playCounts == counts && balanceStrength==strength) return
         val changedMode = balanced != enabled || balanceStrength!=strength
         balanceStrength=strength
-        balanced = enabled; playCounts = counts.toMap(); balanceMean = ListeningBalance.mean(playCounts, tracks)
+        balanced = enabled; playCounts = counts.toMap(); balanceMean = ListeningBalance.mean(playCounts, pool)
         // Newly learned totals affect the next roll; keep the currently published commitment.
         if (changedMode) invalidatePreview()
     }
@@ -214,7 +250,8 @@ class ShuffleModel(private val planner: Planner, private val nativeLearning: Boo
     fun catalog(value: List<Track>) {
         val changed = tracks.map { it.key }.sorted() != value.map { it.key }.sorted()
         tracks = value
-        balanceMean = ListeningBalance.mean(playCounts, tracks)
+        pool = tracks
+        balanceMean = ListeningBalance.mean(playCounts, pool)
         // A published roll is a commitment, not a request to draw again on queue
         // reorder/addition. Removal of its target requires an explicit new roll.
         if (changed && listOfNotNull(preview, savedFuture).any { choice ->
@@ -268,7 +305,7 @@ class ShuffleModel(private val planner: Planner, private val nativeLearning: Boo
     }
 
     fun disconnect() {
-        tracks = emptyList(); currentKey = null; recent.clear(); played.clear(); timeline.clear()
+        tracks = emptyList(); aliases = emptyMap(); knownFiles = emptyMap(); pool = emptyList(); currentKey = null; recent.clear(); played.clear(); timeline.clear()
         cursor = -1; navigation = null; requestedQueue = null; invalidatePreview()
     }
 
@@ -277,7 +314,7 @@ class ShuffleModel(private val planner: Planner, private val nativeLearning: Boo
         if (reroll) savedFuture = null
         if (!reroll && old != null) return old.copy(track = old.track?.let { t -> tracks.firstOrNull { it.key == t.key } })
         queue.firstNotNullOfOrNull { entry -> tracks.firstOrNull { it.key == entry.key && it.selectable && eligible(it) }?.let {
-            Choice(it, remaining = tracks.filter(::eligible).count { t -> t.key !in played }, queueEntryId = entry.id)
+            Choice(it, remaining = eligibleCount(false), queueEntryId = entry.id)
         } }?.let { preview = it; choiceSequence++; return it }
         if (!reroll && cursor >= 0 && cursor < timeline.lastIndex) {
             val forward = tracks.firstOrNull { it.key == timeline[cursor + 1] && eligible(it) }
@@ -285,12 +322,12 @@ class ShuffleModel(private val planner: Planner, private val nativeLearning: Boo
         }
         // Apply the eligibility cutoff before native cooldown/finite-pass rules,
         // while preserving the actual stored weights and their relative chances.
-        val selectionWeights = tracks.map(::selectionWeight).toDoubleArray()
+        val selectionWeights = pool.map(::selectionWeight).toDoubleArray()
         val rules = settings.copy(finite = finiteCycle)
-        val avoid = if (reroll) old?.track?.key.orEmpty() else ""
-        val choice = planner.choose(tracks, selectionWeights, recent.toList(), played.toList(), rules, avoid)
+        val avoid = if (reroll) old?.track?.key?.let(::representative).orEmpty() else ""
+        val choice = planner.choose(pool, selectionWeights, recent.map(::representative), playedKeys().toList(), rules, avoid)
         return (if (repeatPlaylist && !settings.finite && choice.track == null && selectionWeights.any { it > 0 })
-            planner.choose(tracks, selectionWeights, recent.toList(), emptyList(), rules, avoid).copy(nextCycle = true)
+            planner.choose(pool, selectionWeights, recent.map(::representative), emptyList(), rules, avoid).copy(nextCycle = true)
         else choice).also {
                 preview = it; choiceSequence++
                 if (it.track != null) rollCount++

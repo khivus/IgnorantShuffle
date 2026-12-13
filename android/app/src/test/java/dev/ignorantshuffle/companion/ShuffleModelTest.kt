@@ -20,6 +20,39 @@ class ShuffleModelTest {
     }
     private fun model(p: FakePlanner = FakePlanner()) = ShuffleModel(p).also { it.catalog(listOf(a, b)) }
 
+    @Test fun removingPlayedRowKeepsItsSiblingOnCooldown() {
+        val p = FakePlanner()
+        val m = model(p)
+        m.identities(mapOf(a.key to "one", b.key to "one"))
+        m.confirmPlaying(a)
+        m.catalog(listOf(b))
+        m.identities(mapOf(b.key to "one"))
+        m.next()
+        assertEquals(listOf(b.key), p.recent)
+    }
+
+    @Test fun duplicateFilesCountOnceWithoutChangingTransportOrLosingPassProgress() {
+        val p = FakePlanner()
+        val m = model(p)
+        val copy = a.copy(queueId = 2, mediaId = "copy")
+        m.catalog(listOf(a, copy, b))
+        m.configure(Settings(finite = true), m.tracks.associate { it.key to 10.0 })
+        m.confirmPlaying(copy)
+        m.next()
+        m.identities(mapOf(a.key to "song", copy.key to "song"))
+        m.next()
+        assertArrayEquals(doubleArrayOf(10.0, 10.0), p.numbers, 0.0)
+        assertEquals(listOf(a.key), p.played)
+        assertEquals(listOf(a.key), p.recent)
+        assertEquals(1, m.eligibleCount(false))
+        m.next(true)
+        assertEquals(a.key, p.avoid)
+        m.setQueue(listOf(QueueEntry("explicit", copy.key, copy.title, copy.artist)))
+        assertEquals(copy, m.next().track)
+        m.identities(emptyMap())
+        assertEquals(2, m.eligibleCount(false))
+    }
+
     @Test fun repeatedPlaylistCommitsNewCycleOnlyWhenPlaybackStarts() {
         val planner = Planner { tracks, weights, _, played, _, _ ->
             Choice(tracks.indices.firstOrNull { weights[it] > 0 && tracks[it].key !in played }?.let(tracks::get))
