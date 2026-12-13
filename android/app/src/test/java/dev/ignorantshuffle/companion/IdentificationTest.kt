@@ -18,6 +18,9 @@ class IdentificationTest {
         var tick = 0
         var onTick: () -> Unit = {}
         var missing: Track? = null
+        var truncateSeek = false
+        var ignored: Track? = null
+        var staleId: Track? = null
         override fun sample(): ProbeSample {
             val stale = current != source && tick < 2
             val duration = when {
@@ -27,11 +30,12 @@ class IdentificationTest {
                 current == b -> 146000L
                 else -> 132000L
             }
-            return ProbeSample(current.queueId, if (stale) source.mediaId else current.mediaId, current.title,
+            return ProbeSample(current.queueId, if (stale || current == staleId) source.mediaId else current.mediaId, current.title,
                 AudioDetails(duration, "Test", "Probe"), position, playing, !playing)
         }
         override fun select(track: Track) {
             selected.add(track)
+            if (track == ignored) return
             current = track
             position = 0
             playing = true
@@ -39,7 +43,7 @@ class IdentificationTest {
         }
         override fun pause() { playing = false }
         override fun play() { playing = true }
-        override fun seek(position: Long) { this.position = position }
+        override fun seek(position: Long) { this.position = if (truncateSeek) position / 1000 * 1000 else position }
         override fun waitForUpdate() { tick++; onTick() }
     }
 
@@ -75,6 +79,32 @@ class IdentificationTest {
         assertTrue(scan.replaced)
         assertTrue(result.samples.isEmpty())
         assertEquals(listOf(a),player.selected)
+    }
+
+    @Test fun wholeSecondSeekStillResumesPlayingSource() {
+        val player = Player(true)
+        player.position = 24987
+        player.truncateSeek = true
+        val result = IdentificationScan().run(player, source, listOf(a,b)) { _, _ -> }
+        assertNull(result.problem)
+        assertTrue(player.playing)
+        assertEquals(24000L, player.position)
+    }
+
+    @Test fun skippedCommandOrUnconfirmedTagsDoNotAbortBatch() {
+        for (ignored in listOf(true, false)) {
+            val player = Player()
+            if (ignored) player.ignored = a else player.staleId = a
+            val scan = IdentificationScan()
+            val result = scan.run(player, source, listOf(a,b)) { _, _ -> }
+            assertNull(result.problem)
+            assertFalse(scan.replaced)
+            assertEquals(listOf(a,b,source), player.selected)
+            assertEquals(setOf(b), result.samples.keys)
+            assertEquals(146000L, result.samples[b]?.durationMs)
+            assertEquals(source, player.current)
+            assertEquals(24000L, player.position)
+        }
     }
 
     @Test fun missingDurationLeavesManualReviewAndContinues() {

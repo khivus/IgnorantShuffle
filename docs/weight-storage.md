@@ -62,6 +62,12 @@ locally across restarts and in-place updates. Weights remain in the music folder
 - **Automatic scan** checks unresolved rows on playlist load. It can start
   playback even when AIMP is paused. Select this only if brief audio is OK.
 
+A scan skips an unconfirmed row after about three seconds and continues
+when AIMP is still on the previous or requested row. The result shows how
+many rows were checked and how many could be matched. Use **Identify all
+unresolved tracks** to retry the remaining entries. Automatic checks track
+attempts per row to avoid repeatedly playing ambiguous tracks.
+
 Scans need a playing or paused, seekable source. **Cancel** also requests
 restoration of the original track, position and play/pause state. If you
 change playlists or disconnect AIMP during a scan, check playback in AIMP.

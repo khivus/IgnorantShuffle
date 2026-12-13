@@ -9,16 +9,16 @@ class AimpIdentificationPlayer(private val controller: MediaController) : Identi
     private val controls = controller.transportControls
     override fun sample(): ProbeSample {
         val state = checkNotNull(controller.playbackState) { "AIMP playback unavailable" }
-        val metadata = checkNotNull(controller.metadata) { "AIMP metadata unavailable" }
+        val metadata = controller.metadata
         val playing = state.state == PlaybackState.STATE_PLAYING
         val elapsed = if (playing && state.lastPositionUpdateTime > 0 && state.position >= 0)
             ((SystemClock.elapsedRealtime() - state.lastPositionUpdateTime).coerceAtLeast(0) * state.playbackSpeed).toLong() else 0
-        return ProbeSample(state.activeQueueItemId, metadata.getString(MediaMetadata.METADATA_KEY_MEDIA_ID),
-            metadata.getString(MediaMetadata.METADATA_KEY_TITLE) ?: metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE).orEmpty(),
-            AudioDetails(metadata.getLong(MediaMetadata.METADATA_KEY_DURATION).takeIf { it > 0 },
-                metadata.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty(),
-                metadata.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty(),
-                metadata.getString(MediaMetadata.METADATA_KEY_MEDIA_URI)?.takeIf { it.isNotBlank() }),
+        return ProbeSample(state.activeQueueItemId, metadata?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID),
+            metadata?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE).orEmpty(),
+            AudioDetails(metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0 },
+                metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty(),
+                metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty(),
+                metadata?.getString(MediaMetadata.METADATA_KEY_MEDIA_URI)?.takeIf { it.isNotBlank() }),
             state.position + elapsed, playing, state.state == PlaybackState.STATE_PAUSED)
     }
     override fun select(track: Track) = controls.skipToQueueItem(track.queueId)

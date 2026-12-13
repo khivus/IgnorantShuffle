@@ -48,7 +48,6 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         observed.keys.toList().filterNot { it in keep }.forEach { observed.remove(it) }
     }
     fun details(track: Track) = observed[track.observationKey] ?: track.audio
-    fun checked(track: Track) = observed[track.observationKey]?.durationMs != null
     private fun persist(next: FolderConfig) {
         if (next == config) return
         config = next

@@ -542,7 +542,7 @@ class AimpController(private val context: Context) {
         sessionGeneration++; preparationSequence++; observationVersion++
         scan?.replaced = true
         scan = null
-        autoChecked = false
+        resetAutomaticChecks()
         unresolved = emptyList()
         scanMatches = emptyList()
         scanStatus = ""
@@ -644,7 +644,7 @@ class AimpController(private val context: Context) {
         if (queue != tracks) {
             log("CATALOG changed: ${tracks.size} -> ${queue.size} entries; targets=${queue.take(20)}")
             if (queue.map { it.observationKey }.toSet() != tracks.map { it.observationKey }.toSet()) {
-                autoChecked = false
+                resetAutomaticChecks()
                 scanMatches = emptyList()
                 scanStatus = ""
             }
@@ -787,21 +787,30 @@ class AimpController(private val context: Context) {
         playback.track?.queueId?.let { it >= 0 } == true && playback.position >= 0 && playback.duration > 0 &&
         (playback.state == PlaybackState.STATE_PLAYING || playback.state == PlaybackState.STATE_PAUSED) &&
         AimpIdentificationPlayer.supported(actions)
-    private var autoChecked = false
+    private val attempted = mutableSetOf<String>()
+    private var autoStopped = false
+    private var retriedStart = false
+    private fun resetAutomaticChecks() {
+        attempted.clear()
+        retriedStart = false
+        autoStopped = false
+        handler.removeCallbacks(autoCheck)
+        autoScheduled = false
+    }
+    private fun needsCheck(track: Track) = track.queueId >= 0 && track.observationKey !in attempted
     private var autoScheduled = false
     private val autoCheck = Runnable {
         autoScheduled = false
-        if (identificationMode == IdentificationMode.AUTOMATIC && !autoChecked && canScan &&
+        if (identificationMode == IdentificationMode.AUTOMATIC && !autoStopped && canScan &&
             !reactive.waiting && !audit.active && unresolved.isNotEmpty()) {
-            autoChecked = true
-            val targets = unresolved.filterNot(folder::checked)
+            val targets = unresolved.filter(::needsCheck)
             if (targets.isNotEmpty()) startScan(targets)
         }
     }
 
     private fun scheduleIdentification() {
-        if (identificationMode == IdentificationMode.AUTOMATIC && !autoChecked &&
-            unresolved.isNotEmpty() && canScan && !autoScheduled) {
+        if (identificationMode == IdentificationMode.AUTOMATIC && !autoStopped &&
+            canScan && !autoScheduled && unresolved.any(::needsCheck)) {
             autoScheduled = true
             handler.postDelayed(autoCheck, 750)
         }
@@ -811,11 +820,12 @@ class AimpController(private val context: Context) {
         identificationSettings.edit { putString("mode", mode.name) }
         identificationMode = mode
         if (mode == IdentificationMode.AUTOMATIC) folder.reload()
-        autoChecked = false
+        resetAutomaticChecks()
         scheduleIdentification()
     }
 
     fun cancelScan() {
+        autoStopped = true
         scan?.cancelled = true
         scanStatus = "Cancelling and restoring playback…"
     }
@@ -831,7 +841,7 @@ class AimpController(private val context: Context) {
         val source = playback.track ?: return
         val task = IdentificationScan()
         val rows = targets.distinctBy { it.key }.sortedBy { it.key != source.key }
-        autoChecked = true
+        var visited = 0
         scan = task
         scanMatches = emptyList()
         scanStatus = "Checking ${rows.size} tracks…"
@@ -848,6 +858,7 @@ class AimpController(private val context: Context) {
         refreshNotifications()
         playbackWorker.execute {
             val result = task.run(AimpIdentificationPlayer(c), source, rows) { index, track ->
+                if (track != null) visited = index + 1
                 handler.post {
                     if (scan === task && !task.cancelled) scanStatus = if (track == null) "Restoring playback…"
                         else "Checking ${index + 1} of ${rows.size} · ${track.title}"
@@ -857,7 +868,15 @@ class AimpController(private val context: Context) {
                 if (scan !== task) return@post
                 scan = null
                 guarded {
+                    // A single request must not suppress the rest of the playlist. Successful
+                    // but ambiguous probes stay available for manual review without looping.
+                    if (result.cancelled || task.replaced || folder.blocked) autoStopped = true
+                    if (result.problem != null) {
+                        if (visited > 0 || retriedStart) autoStopped = true
+                        retriedStart = true
+                    }
                     if (!task.replaced && !folder.blocked) {
+                        rows.take(visited).mapTo(attempted) { it.observationKey }
                         scanMatches = folder.acceptScan(result.samples)
                         model.balance(preferences.balanceListening, learningCounts(), preferences.balanceStrength)
                         model.smartWeights(preferences.smartWeights, learningScores())
@@ -871,7 +890,9 @@ class AimpController(private val context: Context) {
                         else -> "Scan complete."
                     }
                     val saved = scanMatches.count { it.saved }
-                    scanStatus = "$status ${scanMatches.size} identified ($saved from saved links)."
+                    val skipped = visited - result.samples.size
+                    scanStatus = "$status ${result.samples.size} of ${rows.size} checked. ${scanMatches.size} identified ($saved from saved links)." +
+                        if (skipped > 0) " $skipped unconfirmed. Retry or select manually." else ""
                     log("IDENTIFICATION $scanStatus")
                     acknowledge("$scanStatus ${unresolved.size} left to review.")
                     readAsync()

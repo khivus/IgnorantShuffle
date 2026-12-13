@@ -12,7 +12,7 @@ data class ProbeSample(val row: Long, val mediaId: String?, val title: String, v
     val position: Long, val playing: Boolean, val paused: Boolean) {
     fun confirms(track: Track): Boolean = (playing || paused) && row == track.queueId &&
         (track.mediaId == null || mediaId == track.mediaId) &&
-        (track.title.isBlank() || title == track.title)
+        (track.aimpLink != null || track.title.isBlank() || title.trim().equals(track.title.trim(), ignoreCase = true))
 }
 
 interface IdentificationPlayer {
@@ -54,14 +54,17 @@ class IdentificationScan {
         check(await(player, true) { it.confirms(source) && it.paused } != null) { "Pause not confirmed" }
         checkSession()
         player.seek(start.position)
-        check(await(player, true) { it.confirms(source) && abs(it.position - start.position) <= 500 } != null) {
-            "Playback position not confirmed"
-        }
+        // AIMP may publish only whole seconds, even after a millisecond seek.
+        val positioned = await(player, true) {
+            it.confirms(source) && it.position >= 0 && abs(it.position - start.position) < 1000
+        } != null
         if (start.playing) {
             checkSession()
+            check(player.sample().confirms(source)) { "Original track changed before resume" }
             player.play()
             check(await(player, true) { it.confirms(source) && it.playing } != null) { "Resume not confirmed" }
         }
+        check(positioned) { "Playback position not confirmed" }
     }
 
     fun run(player: IdentificationPlayer, source: Track, targets: List<Track>, progress: (Int, Track?) -> Unit): ScanResult {
@@ -69,30 +72,34 @@ class IdentificationScan {
         var problem: String? = null
         var changed = false
         var start: ProbeSample? = null
-        var expected = source
+        var expectedRow = source.queueId
         try {
             checkSession()
-            start = player.sample()
-            check(start.confirms(source) && start.position >= 0) { "Wait for stable playback in AIMP, then try again" }
+            start = await(player, false) { it.confirms(source) && it.position >= 0 }
+            if (start == null && !cancelled) error("Wait for stable playback in AIMP, then try again")
             for ((index, track) in targets.withIndex()) {
                 checkSession()
                 if (cancelled) break
                 progress(index, track)
                 if (cancelled) break
                 if (track.queueId < 0) continue
-                if (!player.sample().confirms(expected)) {
+                // Queue ownership and metadata confirmation are separate. AIMP can keep
+                // stale tags or ignore a skip without changing the active queue row.
+                val before = await(player, false) { (it.playing || it.paused) && it.row >= 0 }
+                if (cancelled) break
+                if (before == null || before.row != expectedRow) {
                     replaced = true
                     error("Playback changed outside the scan")
                 }
                 checkSession()
-                if (track != expected) {
+                if (track.queueId != expectedRow) {
                     changed = true
                     player.select(track)
                 }
                 var last: AudioDetails? = null
                 var unrelated = 0
                 val found = await(player, false) { sample ->
-                    if ((sample.playing || sample.paused) && sample.row != expected.queueId && sample.row != track.queueId) {
+                    if ((sample.playing || sample.paused) && sample.row >= 0 && sample.row != expectedRow && sample.row != track.queueId) {
                         if (++unrelated >= 2) {
                             replaced = true
                             error("Another track was selected outside the scan")
@@ -104,14 +111,16 @@ class IdentificationScan {
                     stable
                 }
                 if (found == null) {
-                    if (!cancelled && player.sample().confirms(track)) {
-                        expected = track
-                        continue // No usable duration. Keep the row for manual review and try the next one.
+                    if (cancelled) break
+                    val active = player.sample()
+                    if (active.row == expectedRow || active.row == track.queueId) {
+                        expectedRow = active.row
+                        continue
                     }
-                    if (!cancelled) problem = "AIMP did not confirm ${track.title}. Check remaining tracks manually."
-                    break
+                    replaced = true
+                    error("AIMP changed tracks outside the scan")
                 }
-                expected = track
+                expectedRow = found.row
                 samples[track] = found.audio
             }
         } catch (e: Exception) {
