@@ -53,7 +53,7 @@ data class LibraryFile(val path: String, val uri: String, val title: String, val
     ).joinToString(" · ")
     val id get() = if (root.isEmpty()) path else "$root|$path"
 }
-data class FileMatch(val path: String?, val description: String, val root: String = "")
+data class FileMatch(val path: String?, val description: String, val root: String = "", val saved: Boolean = false)
 data class FolderConfig(val roots: List<MusicRoot> = emptyList(), val links: Map<String, String> = emptyMap(),
     val transferRoot: String? = null) {
     val root get() = transferRoot?.takeIf { selected -> roots.any { it.uri == selected } } ?: roots.firstOrNull()?.uri
@@ -64,9 +64,15 @@ data class FolderConfig(val roots: List<MusicRoot> = emptyList(), val links: Map
 // conflicting choices is ambiguous and must never override a row-specific choice.
 fun FolderConfig.withLink(track: Track, details: AudioDetails, id: String?): FolderConfig {
     val updated = links.toMutableMap()
+    updated.updateLink(track, details, id)
+    return copy(links = updated)
+}
+
+internal fun MutableMap<String, String>.updateLink(track: Track, details: AudioDetails, id: String?) {
+    val updated = this
     val exact = track.linkKey.takeUnless { track.sessionOnly }
-    val slot = track.playlistSlot
-    val owner = slot ?: exact ?: return this
+    val slot = if (track.aimpLink == null) track.playlistSlot else null
+    val owner = track.aimpLink ?: slot ?: exact ?: return
     val previous = updated[owner] ?: exact?.let { updated[it] }
     val oldEvidence = updated.remove("alias:$owner")
     // Editing before playback must not discard details learned on a previous run.
@@ -74,7 +80,7 @@ fun FolderConfig.withLink(track: Track, details: AudioDetails, id: String?): Fol
     if (oldEvidence != null && (id == null || oldEvidence == evidence) && updated[oldEvidence] == previous)
         updated.remove(oldEvidence)
     if (!track.sessionOnly) updated.remove(track.key)
-    for (key in listOfNotNull(slot, exact)) {
+    for (key in listOfNotNull(slot, exact, track.aimpLink)) {
         if (id == null) updated.remove(key) else updated[key] = id
     }
     if (evidence != null) {
@@ -86,7 +92,6 @@ fun FolderConfig.withLink(track: Track, details: AudioDetails, id: String?): Fol
             updated[evidence] = if (existing == null || existing == id) id else ""
         }
     }
-    return copy(links = updated)
 }
 
 // Compare Android external-storage document IDs across tree/document and file URIs.
@@ -113,13 +118,13 @@ class LibraryMatcher(files: List<LibraryFile>) {
     private fun metadata(title: String, artist: String) = normalized(title) to normalized(artist)
     private val tags = files.filter { it.title.isNotBlank() }.groupBy { metadata(it.title, it.artist) }
     private val titles = files.groupBy { normalized(it.title) }
-    private fun saved(id: String) = paths[id]?.let { FileMatch(it.path, "Manually linked", it.root) }
+    private fun saved(id: String) = paths[id]?.let { FileMatch(it.path, "Saved match", it.root, saved = true) }
         ?: FileMatch(null, "Linked file is missing; link again")
 
     fun match(track: Track, links: Map<String, String>, details: AudioDetails = track.audio): FileMatch {
         if (links.isNotEmpty()) {
-            (links[track.linkKey] ?: links[track.key])?.let { return saved(it) }
-            val slot = track.playlistSlot
+            (track.aimpLink?.let { links[it] } ?: links[track.linkKey] ?: links[track.key])?.let { return saved(it) }
+            val slot = if (track.aimpLink == null) track.playlistSlot else null
             val row = slot?.let { links[it] }
             val evidence = track.recordingKey(details)
             val oldEvidence = slot?.let { links["alias:$it"] }

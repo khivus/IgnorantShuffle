@@ -41,8 +41,10 @@ privately; track weights never are. Matching spans the selected roots and
 uses location, then title/artist, file size, album and duration when available.
 Playback metadata supplements queue descriptions for the active row. Ambiguous matches
 require an explicit link. The private music-folder index stores links by media
-identity, recording details and, for repeated labels, position in a hash of the
-ordered title/artist list. Conflicting recording details cannot identify a
+identity and recording details. For repeated labels without an AIMP playlist
+media ID, the fallback is the position in a hash of the ordered title/artist
+list. For AIMP playlist IDs, matching ignores delayed subtitle changes and
+avoids carrying an old position into a newly imported playlist. Conflicting recording details cannot identify a
 unique file. Queue requests tied only to a volatile row ID expire on catalog
 change or disconnect.
 Weights I/O is serialized off the playback/UI thread. Each edit rereads its

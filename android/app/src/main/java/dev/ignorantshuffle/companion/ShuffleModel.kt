@@ -37,11 +37,18 @@ data class Track(val queueId: Long, val mediaId: String?, val uri: String?, val 
         }
     }
     val labelIdentity by lazy { linkText(title) + "\u0000" + linkText(artist) }
+    // AIMP may fill the artist in only after first playback. The media ID survives Shuffle.
+    val aimpLink by lazy {
+        mediaId?.takeIf { it.startsWith("playlist:track/") && !sessionOnly && discriminator == null }
+            ?.let { "aimp:" + linkDigest(it + "\u0000" + linkText(title)) }
+    }
+    val observationKey get() = aimpLink ?: key
     fun recordingKey(details: AudioDetails): String? {
         val location = uri ?: details.uri
         if (location != null) return "location:" + linkDigest(location)
         if (bytes == null && details.durationMs == null) return null
-        return "recording:" + linkDigest(listOf(labelIdentity, bytes, details.durationMs, linkText(details.album)).joinToString("\u0000"))
+        val label = linkText(title) + "\u0000" + linkText(details.artist.ifBlank { artist })
+        return "recording:" + linkDigest(listOf(label, bytes, details.durationMs, linkText(details.album)).joinToString("\u0000"))
     }
     val selectable get() = mediaId != null || uri != null || queueId >= 0
 }

@@ -29,14 +29,29 @@ counts for matching labels. Android checks file locations and compares available
 sizes, albums and durations for matching titles and artists. Equal sizes alone
 cannot prove two files are identical.
 
-In **Playlist**, tap **Weight** on an unmatched row. **Play to identify** starts
-that track in AIMP and compares its playback metadata with indexed files. If
-there is one match, tap **Edit weight**. Otherwise choose the correct file by
-folder, length and tags, then tap **Weight** again. Android remembers your
-choice and playback-assisted matches on this device across restarts and
-in-place updates. The weights remain in the music folders.
+The Android **Player** notice opens **Playlist** with unmatched entries first.
+Use **Play to identify** for one entry or **Identify all unresolved tracks**
+for the batch. **Show file matches** lists the result for each identified row.
+If several files still match, use **Select manually** to choose by folder,
+length and tags. Once linked, tap **Weight**. Android remembers the associations
+locally across restarts and in-place updates. Weights remain in the music folders.
 
-When AIMP gives repeated tracks the same details, the app remembers their
+**Settings → Playback → Track identification** offers three modes.
+
+- **Passive** learns as tracks play and allows individual checks.
+- **Manual scan** (default) adds a button for checking all unresolved rows.
+- **Automatic scan** checks unresolved rows on playlist load. It can start
+  playback even when AIMP is paused. Select this only if brief audio is OK.
+
+Scans need a playing or paused, seekable source. **Cancel** also requests
+restoration of the original track, position and play/pause state. If you
+change playlists or disconnect AIMP during a scan, check playback in AIMP.
+AIMP may record its own playback history. IgnorantShuffle skips probe events
+for its queue, listening history, shuffle progress and smart weights.
+
+For AIMP playlist media IDs, links follow the ID through Shuffle. Reimporting
+a playlist can generate new IDs, so a scan may be needed to recover prior
+matches. For entries without distinct IDs or metadata the app can remember
 positions in the same ordered playlist. If you swap indistinguishable rows,
 check **Playlist → Change file link**. A changed playlist may need playback
 or a new link. Clearing Android app data or uninstalling removes local links.

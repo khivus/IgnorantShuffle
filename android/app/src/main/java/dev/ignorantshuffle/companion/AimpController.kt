@@ -25,6 +25,7 @@ import android.os.SystemClock
 import android.os.PowerManager
 import android.provider.Settings as AndroidSettings
 import android.service.notification.NotificationListenerService
+import androidx.core.content.edit
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -125,7 +126,8 @@ class AimpController(private val context: Context) {
     var weights by mutableStateOf(emptyMap<String, Double>()); private set
     var preview by mutableStateOf(Choice(null)); private set
     var canPrevious by mutableStateOf(false); private set
-    var pending by mutableStateOf(false); private set
+    private var commandPending by mutableStateOf(false)
+    val pending get() = commandPending || scanning
     var result by mutableStateOf(""); private set
     internal val visibleResult get() = PlaybackEvidence.visibleResult(result, preferences.debugPlayback)
     var storageError by mutableStateOf<String?>(null); private set
@@ -451,6 +453,7 @@ class AimpController(private val context: Context) {
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) { statistics.engine.volumeRouteChanged(SystemClock.elapsedRealtime()) }
     }
     private fun observeVolume(info: MediaController.PlaybackInfo?) {
+        if (scanning) return
         val c=native ?: return
         val now=SystemClock.elapsedRealtime()
         val track=playback.track
@@ -506,7 +509,13 @@ class AimpController(private val context: Context) {
                 if (active()) guarded { log("Playback callback state=${state?.state}, position=${state?.position}"); read() }
             }
             override fun onAudioInfoChanged(info: MediaController.PlaybackInfo) { if(active())guarded { observeVolume(info) } }
-            override fun onQueueChanged(queue: MutableList<MediaSession.QueueItem>?) { if (active()) readAsync() }
+            override fun onQueueChanged(queue: MutableList<MediaSession.QueueItem>?) {
+                if (!active()) return
+                if (scanning && queue != null && (queue.size != tracks.size || queue.indices.any {
+                    queue[it].queueId != tracks[it].queueId || queue[it].description.mediaId != tracks[it].mediaId
+                })) scan?.replaced = true
+                readAsync()
+            }
             override fun onSessionDestroyed() { if (active()) { detach("AIMP session destroyed"); refresh() } }
         }
         c.registerCallback(cb, handler)
@@ -531,6 +540,12 @@ class AimpController(private val context: Context) {
 
     private fun detach(reason: String) {
         sessionGeneration++; preparationSequence++; observationVersion++
+        scan?.replaced = true
+        scan = null
+        autoChecked = false
+        unresolved = emptyList()
+        scanMatches = emptyList()
+        scanStatus = ""
         statistics.flushShared()
         handler.removeCallbacks(statisticsPoll); statistics.engine.disconnect(); passCompleted = false; passStarted = false
         audit.cancel(); handler.removeCallbacks(auditPoll)
@@ -565,8 +580,8 @@ class AimpController(private val context: Context) {
     private data class SessionSnapshot(val mode: AimpShuffleMode, val repeat: Int, val state: PlaybackState?,
         val metadata: MediaMetadata?, val queue: List<Track>, val audioInfo: MediaController.PlaybackInfo?)
 
-    private fun forgetTemporaryRows() {
-        folder.forgetPlaybackDetails()
+    private fun forgetTemporaryRows(next: List<Track> = emptyList()) {
+        folder.forgetPlaybackDetails(next.mapNotNullTo(hashSetOf()) { it.aimpLink })
         val temporary = tracks.filter { it.sessionOnly }.mapTo(hashSetOf()) { it.key }
         if (temporary.isNotEmpty()) {
             appQueue = appQueue.filterNot { it.key in temporary }
@@ -592,6 +607,7 @@ class AimpController(private val context: Context) {
     }
 
     private fun readAsync() {
+        if (scanning) return
         val c = native ?: return
         val compatibility = compat
         val session = sessionGeneration
@@ -607,6 +623,7 @@ class AimpController(private val context: Context) {
 
     private fun read(rearm: Boolean = true, refreshQueue: Boolean = false, react: Boolean = true,
         snapshot: SessionSnapshot? = null) {
+        if (scanning) return
         val c = native ?: return
         observationVersion++
         val mode = snapshot?.mode ?: AimpShuffleMode.fromSession(runCatching { compat?.shuffleMode ?: -1 }.getOrDefault(-1))
@@ -626,7 +643,12 @@ class AimpController(private val context: Context) {
         val queue = snapshot?.queue ?: if (refreshQueue || tracks.isEmpty()) readQueue(c) else tracks
         if (queue != tracks) {
             log("CATALOG changed: ${tracks.size} -> ${queue.size} entries; targets=${queue.take(20)}")
-            forgetTemporaryRows()
+            if (queue.map { it.observationKey }.toSet() != tracks.map { it.observationKey }.toSet()) {
+                autoChecked = false
+                scanMatches = emptyList()
+                scanStatus = ""
+            }
+            forgetTemporaryRows(queue)
             tracks = queue; model.catalog(queue)
             model.balance(preferences.balanceListening,learningCounts(),preferences.balanceStrength)
             model.smartWeights(preferences.smartWeights,learningScores())
@@ -749,9 +771,116 @@ class AimpController(private val context: Context) {
             passCompleted = true; statistics.shuffle("pass_completed")
         }
         if (rearm || commandConfirmed) scheduleTimer()
+        scheduleIdentification()
+    }
+
+    private val identificationSettings = context.getSharedPreferences("identification", Context.MODE_PRIVATE)
+    var identificationMode by mutableStateOf(IdentificationMode.entries.firstOrNull {
+        it.name == identificationSettings.getString("mode", null)
+    } ?: IdentificationMode.MANUAL); private set
+    var unresolved by mutableStateOf(emptyList<Track>()); private set
+    var scanStatus by mutableStateOf(""); private set
+    var scanMatches by mutableStateOf(emptyList<IdentifiedFile>()); private set
+    private var scan by mutableStateOf<IdentificationScan?>(null)
+    val scanning get() = scan != null
+    val canScan get() = !pending && connected && !folder.blocked && storageError == null &&
+        playback.track?.queueId?.let { it >= 0 } == true && playback.position >= 0 && playback.duration > 0 &&
+        (playback.state == PlaybackState.STATE_PLAYING || playback.state == PlaybackState.STATE_PAUSED) &&
+        AimpIdentificationPlayer.supported(actions)
+    private var autoChecked = false
+    private var autoScheduled = false
+    private val autoCheck = Runnable {
+        autoScheduled = false
+        if (identificationMode == IdentificationMode.AUTOMATIC && !autoChecked && canScan &&
+            !reactive.waiting && !audit.active && unresolved.isNotEmpty()) {
+            autoChecked = true
+            val targets = unresolved.filterNot(folder::checked)
+            if (targets.isNotEmpty()) startScan(targets)
+        }
+    }
+
+    private fun scheduleIdentification() {
+        if (identificationMode == IdentificationMode.AUTOMATIC && !autoChecked &&
+            unresolved.isNotEmpty() && canScan && !autoScheduled) {
+            autoScheduled = true
+            handler.postDelayed(autoCheck, 750)
+        }
+    }
+
+    fun changeIdentificationMode(mode: IdentificationMode) {
+        identificationSettings.edit { putString("mode", mode.name) }
+        identificationMode = mode
+        autoChecked = false
+        scheduleIdentification()
+    }
+
+    fun cancelScan() {
+        scan?.cancelled = true
+        scanStatus = "Cancelling and restoring playback…"
+    }
+
+    fun identify(track: Track? = null) {
+        if (!canScan) return
+        val targets = if (track == null) unresolved else unresolved.filter { it.key == track.key }
+        if (targets.isNotEmpty()) startScan(targets)
+    }
+
+    private fun startScan(targets: List<Track>) {
+        val c = native ?: return
+        val source = playback.track ?: return
+        val task = IdentificationScan()
+        val rows = targets.distinctBy { it.key }.sortedBy { it.key != source.key }
+        autoChecked = true
+        scan = task
+        scanMatches = emptyList()
+        scanStatus = "Checking ${rows.size} tracks…"
+        observationVersion++
+        handler.removeCallbacks(endTimer)
+        handler.removeCallbacks(reactivePoll)
+        handler.removeCallbacks(statisticsPoll)
+        handler.removeCallbacks(auditPoll)
+        audit.cancel()
+        scheduled = null
+        reactive.reset()
+        statistics.engine.reject()
+        cooldownListening.reject()
+        refreshNotifications()
+        playbackWorker.execute {
+            val result = task.run(AimpIdentificationPlayer(c), source, rows) { index, track ->
+                handler.post {
+                    if (scan === task && !task.cancelled) scanStatus = if (track == null) "Restoring playback…"
+                        else "Checking ${index + 1} of ${rows.size} · ${track.title}"
+                }
+            }
+            handler.post {
+                if (scan !== task) return@post
+                scan = null
+                guarded {
+                    if (!task.replaced && !folder.blocked) {
+                        scanMatches = folder.acceptScan(result.samples)
+                        model.balance(preferences.balanceListening, learningCounts(), preferences.balanceStrength)
+                        model.smartWeights(preferences.smartWeights, learningScores())
+                        applyWeights(preservePreview = true)
+                    }
+                    val status = when {
+                        task.replaced -> "Playlist or playback changed. Scan stopped."
+                        folder.blocked -> "Folder unavailable. Check tracks again."
+                        result.problem != null -> result.problem
+                        result.cancelled -> "Scan cancelled."
+                        else -> "Scan complete."
+                    }
+                    val saved = scanMatches.count { it.saved }
+                    scanStatus = "$status ${scanMatches.size} identified ($saved from saved links)."
+                    log("IDENTIFICATION $scanStatus")
+                    acknowledge("$scanStatus ${unresolved.size} left to review.")
+                    readAsync()
+                }
+            }
+        }
     }
 
     private fun updatePreview(reason: String = "Settings changed") {
+        if (scanning) return
         if (storageError != null || folder.blocked) return
         preview = model.next()
         canPrevious = model.previous() != null
@@ -771,7 +900,9 @@ class AimpController(private val context: Context) {
     fun statisticsKey(track: Track) = folder.statisticsKey(track)
 
     private fun applyWeights(preservePreview: Boolean = false) {
-        val effective = folder.effective(tracks)
+        val unknown = mutableListOf<Track>()
+        val effective = folder.effective(tracks, unknown)
+        unresolved = if (folder.active && folder.files.isNotEmpty()) unknown else emptyList()
         if (weights != effective || model.settings != settings) {
             weights = effective; model.configure(settings, weights, preservePreview)
         }
@@ -797,11 +928,16 @@ class AimpController(private val context: Context) {
         model.balance(preferences.balanceListening,learningCounts(),preferences.balanceStrength)
         model.smartWeights(preferences.smartWeights,learningScores())
         applyWeights(); updatePreview("Music-folder weights updated"); scheduleTimer()
-        val matched = tracks.count { folder.match(it).path != null }
+        scheduleIdentification()
+        val matched = if (folder.active && folder.files.isNotEmpty()) tracks.size - unresolved.size else 0
         log("FOLDER root=${folder.config.root}; shared=${folder.active}; matched=$matched/${tracks.size}; overrides=${folder.values.size}")
     }
     fun chooseMusicFolder(uri: Uri) = guarded { folder.select(uri) }
-    fun reloadSharedWeights() { folder.reload(); loadSharedSettings(automaticLoad = true) }
+    fun reloadSharedWeights() {
+        if (scanning) return
+        folder.reload()
+        loadSharedSettings(automaticLoad = true)
+    }
     fun linkFile(track: Track, path: String?) { folder.link(track, path) }
     fun weightSource(track: Track): String {
         val path = folder.match(track).path
@@ -884,11 +1020,11 @@ class AimpController(private val context: Context) {
             val compatibility = compat
             val session = sessionGeneration
             val request = ++preparationSequence
-            pending = true
+            commandPending = true
             val preparationTimeout = Runnable {
                 if (request == preparationSequence && pending && operation == null) {
                     preparationSequence++
-                    pending = false
+                    commandPending = false
                     result = "AIMP playlist read timed out; no command sent"
                     acknowledge(result)
                     scheduleTimer()
@@ -904,7 +1040,7 @@ class AimpController(private val context: Context) {
                     // A disconnected session must not dispatch into its replacement.
                     handler.removeCallbacks(preparationTimeout)
                     if (session != sessionGeneration || request != preparationSequence || native?.sessionToken != c.sessionToken) return@post
-                    pending = false
+                    commandPending = false
                     guarded {
                         read(react = false, snapshot = captured.getOrThrow())
                         playChoice(choice, planned, notificationAction, previousAction, correction,
@@ -1000,7 +1136,7 @@ class AimpController(private val context: Context) {
     private fun begin(label: String, key: String?, correctivePause: Boolean = false, reactiveCorrection: Boolean = false, fallback: Boolean = false,
         userReplay: Boolean = false, automaticSelection: Boolean = false) {
         handler.removeCallbacks(endTimer); scheduled = null
-        operation = Pending(label, key, playback, correctivePause, reactiveCorrection, fallback,userReplay,automaticSelection); pending = true
+        operation = Pending(label, key, playback, correctivePause, reactiveCorrection, fallback,userReplay,automaticSelection); commandPending = true
         result = "Waiting for AIMP: $label"; acknowledge(result)
         log("COMMAND $label; target=$key")
         handler.postDelayed(timeout, 8000)
@@ -1008,7 +1144,7 @@ class AimpController(private val context: Context) {
         refreshNotifications()
     }
     private fun finish(message: String) {
-        handler.removeCallbacks(timeout); operation = null; pending = false; model.cancelRequest()
+        handler.removeCallbacks(timeout); operation = null; commandPending = false; model.cancelRequest()
         result = message
         visibleResult?.let(::acknowledge)
         log("RESULT $message")
@@ -1165,7 +1301,7 @@ class AimpController(private val context: Context) {
     private inline fun guarded(action: () -> Unit) {
         try { action() }
         catch (e: Exception) {
-            if (pending) finish("EXCEPTION: ${e.message}")
+            if (commandPending) finish("EXCEPTION: ${e.message}")
             result = e.message ?: e.toString(); acknowledge(result); log("ERROR: $e")
             disableAutomatic("Timed mode stopped after an error")
             if (e is SecurityException) stop("Session access denied; check notification access")

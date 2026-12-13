@@ -1,3 +1,21 @@
+# Track identification on the Android 36 emulator — 2026-12-13
+
+Tested with the AIMP 4.31.1750 playlist below. Preparing a different media ID
+left the old metadata in place. Selecting a queue item started playback even
+from pause. The scan therefore explicitly allows for short audible clips.
+
+- With Bridge paused at 24 seconds, a manual scan matched both versions of
+  Twin and returned to Bridge paused at 24 seconds. The queued Twin remained
+  queued and neither probe appeared in IgnorantShuffle listening history.
+- The transport test also restored playing audio and handled cancellation after
+  the first match. Seek verification allows 500 ms for player reporting.
+- After assigning weights of 2 and 9 and importing A again with a new UUID,
+  the current Twin matched passively. Automatic mode probed only the other
+  Twin, recovered its saved file association and restored both weights.
+- The JVM tests exercise stale metadata, unavailable duration, external track
+  changes, cancellation and repeated IDs. The emulator tests used the public
+  media session and Android controller, without driving the Compose UI.
+
 # Track IDs in AIMP 4.31.1750 on the Android 36 emulator — 2026-12-13
 
 In **Support → Debug → AIMP track IDs**, capture a reference while a known

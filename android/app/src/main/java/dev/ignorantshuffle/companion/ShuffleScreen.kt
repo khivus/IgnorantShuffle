@@ -79,11 +79,12 @@ internal fun ShuffleScreen(m: AimpController, settings: () -> Unit, openAimp: ()
     aimpInstalled: Boolean, getAimp: () -> Unit, updates: AppUpdates,
     exportStatistics: (String) -> Unit, installUpdate: () -> Unit, openUpdateRelease: () -> Unit) {
     val blockers = m.shuffleBlockers(aimpInstalled)
-    val switching = blockers.firstOrNull()?.status ?: if (m.pending) "Switching song" else "Auto shuffle ready"
+    val switching = if (m.scanning) "Identifying tracks" else blockers.firstOrNull()?.status ?: if (m.pending) "Switching song" else "Auto shuffle ready"
     var page by rememberSaveable { mutableStateOf("Player") }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf<Track?>(null) }
+    var reviewRequest by rememberSaveable { mutableIntStateOf(0) }
     val pageState = rememberSaveableStateHolder()
     BackHandler(drawer.isOpen || page != "Player") {
         if (drawer.isOpen) scope.launch { drawer.close() } else page = "Player"
@@ -139,6 +140,12 @@ internal fun ShuffleScreen(m: AimpController, settings: () -> Unit, openAimp: ()
             }
         }) { insets ->
             Column(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets)) {
+                if (m.scanning) Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(m.scanStatus, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        TextButton(onClick = m::cancelScan) { Text("Cancel") }
+                    }
+                }
                 m.debugIssue?.let { issue ->
                     Surface(color = MaterialTheme.colorScheme.errorContainer) {
                         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -150,6 +157,7 @@ internal fun ShuffleScreen(m: AimpController, settings: () -> Unit, openAimp: ()
                 Box(Modifier.weight(1f)) { pageState.SaveableStateProvider(page) {
                     when (page) {
                         "Player" -> PlayerPage(m, blockers, batteryExempt,
+                            review = { reviewRequest++; page = "Playlist" },
                             fixIssue = { fix ->
                                 when (fix) {
                                     ShuffleFix.INSTALL_AIMP -> getAimp()
@@ -164,7 +172,7 @@ internal fun ShuffleScreen(m: AimpController, settings: () -> Unit, openAimp: ()
                                     ShuffleFix.BATTERY_SETTINGS -> batterySettings()
                                 }
                             }, edit = { editing = it })
-                        "Playlist" -> PlaylistPage(m) { editing = it }
+                        "Playlist" -> key(reviewRequest) { PlaylistPage(m) { editing = it } }
                         "Queue" -> QueuePage(m)
                         "Statistics" -> StatisticsPage(m, exportStatistics)
                         "Shuffle rules", "Music folders", "Playback" -> ShufflePage(m, chooseMusicFolder, importWeights, exportWeights, page, batteryExempt, batterySettings)
@@ -299,9 +307,15 @@ private fun ShuffleTroubleshooting(m: AimpController, blockers: List<ShuffleBloc
 
 @Composable
 private fun PlayerPage(m: AimpController, blockers: List<ShuffleBlocker>,
-    batteryExempt: Boolean, fixIssue: (ShuffleFix) -> Unit, edit: (Track) -> Unit) {
+    batteryExempt: Boolean, review: () -> Unit, fixIssue: (ShuffleFix) -> Unit, edit: (Track) -> Unit) {
     val ready = m.ready()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = pagePadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (m.unresolved.isNotEmpty() && !m.scanning && !m.folder.blocked) item {
+            Section("Track identification needs attention", accent = true) {
+                Text("${m.unresolved.size} playlist entries need a file match. Review them manually to apply the right weights.")
+                FilledTonalButton(onClick = review) { Text("Review tracks in Playlist") }
+            }
+        }
         if (blockers.isNotEmpty()) item { ShuffleTroubleshooting(m, blockers, batteryExempt, fixIssue) }
         item {
             Section("NOW PLAYING") {
@@ -347,13 +361,36 @@ private fun PlaylistPage(m: AimpController, edit: (Track) -> Unit) {
     var linking by remember { mutableStateOf<Track?>(null) }
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     val repeated = remember(m.tracks) { m.tracks.groupingBy { it.title }.eachCount() }
-    val visible = remember(search, m.tracks) { m.tracks.filter { search.isBlank() || it.title.contains(search, true) || it.artist.contains(search, true) } }
+    var showMatches by remember(m.scanMatches) { mutableStateOf(false) }
+    val unknown = remember(m.unresolved) { m.unresolved.mapTo(hashSetOf()) { it.key } }
+    val visible = remember(search, m.tracks, unknown) {
+        m.tracks.filter { search.isBlank() || it.title.contains(search, true) || it.artist.contains(search, true) }
+            .sortedByDescending { it.key in unknown }
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
 
         OutlinedTextField(search, { search = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
             label = { Text("Search ${m.tracks.size} tracks by title or artist") }, singleLine = true, shape = RoundedCornerShape(16.dp))
         if (visible.isEmpty()) Text(if (m.tracks.isEmpty()) "Start music in AIMP and refresh to load its playlist." else "No matching tracks.", Modifier.padding(vertical = 16.dp))
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
+            if (!m.scanning && (unknown.isNotEmpty() || m.scanStatus.isNotEmpty())) item {
+                Section(if (unknown.isEmpty()) "Identification results" else "Needs review · ${m.unresolved.size}", accent = true) {
+                    if (m.scanStatus.isNotEmpty()) Text(m.scanStatus)
+                    if (m.scanMatches.isNotEmpty()) TextButton(onClick = { showMatches = !showMatches }) {
+                        Text(if (showMatches) "Hide matches" else "Show file matches")
+                    }
+                    if (unknown.isNotEmpty()) {
+                        Text("Unmatched entries appear first. Scanning plays brief audio, then restores playback. Choose a file if the details still match several recordings.",
+                            style = MaterialTheme.typography.bodySmall)
+                        if (m.identificationMode != IdentificationMode.PASSIVE)
+                            FilledTonalButton(onClick = { m.identify() }, enabled = m.canScan) { Text("Identify all unresolved tracks") }
+                        if (!m.canScan && !m.pending) Text("Start or pause a seekable track in AIMP to scan.")
+                    }
+                }
+            }
+            if (showMatches && !m.scanning) itemsIndexed(m.scanMatches) { _, line ->
+                Text("${line.title} → ${line.path} · ${line.reason}", style = MaterialTheme.typography.bodySmall)
+            }
             itemsIndexed(visible, key = { index, track -> "${track.key}:$index" }, contentType = { _, _ -> "track" }) { _, track ->
                 val current = m.playback.track?.key == track.key
                 Card(modifier = Modifier.fillMaxWidth().clickable { expanded = if (expanded == track.key) null else track.key }, shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(
@@ -363,12 +400,22 @@ private fun PlaylistPage(m: AimpController, edit: (Track) -> Unit) {
                         Text((m.appQueue.mapIndexedNotNull { i, entry -> if (entry.key == track.key) "[${i + 1}]" else null }.joinToString(" ").let { if (it.isBlank()) "" else "$it " }) + track.title.ifBlank { "Untitled track" }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(track.artist, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val fileMatch = m.folder.match(track)
-                        if ((repeated[track.title] ?: 0) > 1) {
+                        if (track.key in unknown) {
+                            val duration = m.folder.details(track).durationMs
+                            Text("Needs review · " + (duration?.let(::clock) ?: "Duration unknown") + " · Row ${track.queueId + 1}",
+                                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.error)
+                            Text(fileMatch.description, style = MaterialTheme.typography.bodySmall)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(onClick = { m.identify(track) }, enabled = m.canScan && track.queueId >= 0) {
+                                    Text("Play to identify")
+                                }
+                                OutlinedButton(onClick = { linking = track }, enabled = m.ready()) { Text("Select manually") }
+                            }
+                        } else if ((repeated[track.title] ?: 0) > 1) {
                             Text(m.folder.description(track), style = MaterialTheme.typography.bodySmall)
-                            if (fileMatch.path == null) Text(track.uri ?: "Queue ID ${track.queueId}", style = MaterialTheme.typography.labelSmall)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(onClick = { if (fileMatch.path == null && m.folder.files.isNotEmpty()) linking = track else edit(track) }, modifier = Modifier.weight(1f), enabled = !m.pending && m.storageError == null && !m.folder.blocked) { Text("Weight ${m.weightSummary(track)}") }
+                            if (track.key !in unknown) FilledTonalButton(onClick = { edit(track) }, modifier = Modifier.weight(1f), enabled = !m.pending && m.storageError == null && !m.folder.blocked) { Text("Weight ${m.weightSummary(track)}") }
                             PlaybackActionButton(busy = m.pending, label = "Play now", onClick = { m.play(track) }, modifier = Modifier.weight(1f), enabled = m.ready() && track.selectable)
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -393,7 +440,7 @@ private fun PlaylistPage(m: AimpController, edit: (Track) -> Unit) {
                     }
                 }
             }
-            item { Text("Tap a track for file details. For matching titles, tap Weight and use Play to identify. Unmatched tracks use the default weight.", style = MaterialTheme.typography.bodySmall) }
+            item { Text("Tap a track for file details. Unmatched tracks use the default weight until identified.", style = MaterialTheme.typography.bodySmall) }
         }
     }
     linking?.let { track -> FileLinkDialog(m, track, edit) { linking = null } }
@@ -436,6 +483,23 @@ private fun ShufflePage(m: AimpController, chooseMusicFolder: () -> Unit, import
                 Row {
                     TextButton(onClick = m::reloadSharedSettings, enabled = m.shareSettings) { Text("Reload shared") }
                     TextButton(onClick = m::publishSharedSettings, enabled = m.shareSettings) { Text("Publish current settings") }
+                }
+            }
+        }
+        if (group == "Playback") item {
+            Section("Track identification") {
+                Text("Scans may play short audio clips. Your playback position and play or pause state are restored afterwards.",
+                    style = MaterialTheme.typography.bodySmall)
+                IdentificationMode.entries.forEach { mode ->
+                    Row(Modifier.fillMaxWidth().selectable(selected = m.identificationMode == mode,
+                        enabled = !m.scanning, role = Role.RadioButton, onClick = { m.changeIdentificationMode(mode) })
+                        .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = m.identificationMode == mode, onClick = null, enabled = !m.scanning)
+                        Column(Modifier.padding(start = 12.dp)) {
+                            Text(mode.label, style = MaterialTheme.typography.titleSmall)
+                            Text(mode.help, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                 }
             }
         }
@@ -935,10 +999,11 @@ private fun FileLinkDialog(m: AimpController, track: Track, edit: (Track) -> Uni
                     Text(match.description, style = MaterialTheme.typography.bodyMedium)
                     if (m.playback.track?.key != track.key) {
                         Text("Play this row to compare its duration and album with your files.", style = MaterialTheme.typography.bodySmall)
-                        FilledTonalButton(onClick = { m.play(track) }, enabled = m.ready() && track.selectable) {
+                        FilledTonalButton(onClick = { m.identify(track) }, enabled = m.canScan && track.queueId >= 0) {
                             Text(if (m.pending) "Checking…" else "Play to identify")
                         }
                     }
+                    if (m.scanning) TextButton(onClick = m::cancelScan) { Text("Cancel scan") }
                     if (track.sessionOnly) Text("This link is saved on this device. If AIMP gives both tracks identical details, keep their playlist order unchanged.",
                         style = MaterialTheme.typography.bodySmall)
                 }

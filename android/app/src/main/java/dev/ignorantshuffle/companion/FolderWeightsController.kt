@@ -43,33 +43,54 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         root.uri to SharedWeightFile.read(store.documents(Uri.parse(root.uri)))
     }
     private val observed = androidx.compose.runtime.mutableStateMapOf<String, AudioDetails>()
-    fun forgetPlaybackDetails() { observed.clear() }
-    fun details(track: Track) = observed[track.key] ?: track.audio
+    fun forgetPlaybackDetails(keep: Set<String> = emptySet()) {
+        observed.keys.toList().filterNot { it in keep }.forEach { observed.remove(it) }
+    }
+    fun details(track: Track) = observed[track.observationKey] ?: track.audio
+    fun checked(track: Track) = observed[track.observationKey]?.durationMs != null
+    private fun persist(next: FolderConfig) {
+        if (next == config) return
+        config = next
+        val index = files
+        worker.execute {
+            try { store.save(next, index) }
+            catch (e: Exception) { handler.post {
+                status = "Could not save track links: ${e.message}"
+                event(status)
+                changed()
+            } }
+        }
+    }
+
+    fun acceptScan(samples: Map<Track, AudioDetails>): List<IdentifiedFile> {
+        val updated = config.links.toMutableMap()
+        val results = mutableListOf<IdentifiedFile>()
+        for ((track, audio) in samples) {
+            observed[track.observationKey] = audio
+            val match = matcher.match(track, config.links, audio)
+            val file = matcher.file(match) ?: continue
+            updated.updateLink(track, audio, file.id)
+            results.add(IdentifiedFile(track.title, filePath(file), match.description, match.saved))
+        }
+        persist(config.copy(links = updated))
+        return results
+    }
     fun observe(track: Track, audio: AudioDetails): Boolean {
         val before = match(track)
-        if (details(track) != audio) observed[track.key] = audio
+        if (details(track) != audio) observed[track.observationKey] = audio
         val after = match(track)
         if (!blocked && after.path != null && (track.playlistSlot != null || before.path == null)) {
             val id = matcher.file(after)?.id
-            val owner = track.playlistSlot ?: track.linkKey
+            val owner = track.aimpLink ?: track.playlistSlot ?: track.linkKey
             if (id != null && (config.links[owner] != id ||
                     (config.links["alias:$owner"] == null && track.recordingKey(audio) != null))) {
-                val next = config.withLink(track, audio, id)
-                if (next != config) {
-                    // Enqueue before any later folder edit, without pausing playback for disk I/O.
-                    config = next
-                    val index = files
-                    worker.execute {
-                        try { store.save(next, index) }
-                        catch (e: Exception) { handler.post { event("Could not remember track link: ${e.message}") } }
-                    }
-                }
+                persist(config.withLink(track, audio, id))
             }
         }
         return before.root != after.root || before.path != after.path
     }
     fun hasLink(track: Track) = config.links.let {
-        track.linkKey in it || track.key in it || track.playlistSlot?.let(it::containsKey) == true ||
+        track.linkKey in it || track.key in it || (track.aimpLink ?: track.playlistSlot)?.let(it::containsKey) == true ||
             !it[track.recordingKey(details(track))].isNullOrEmpty()
     }
     fun match(track: Track) = matcher.match(track, config.links, details(track))
@@ -90,8 +111,9 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
             {key: String,title: String,artist: String ->snapshot.match(key,null,title,artist,links)}
     }
     fun pickerFailed(exception: Throwable) { status = "Music-folder selection failed: ${exception.message}"; event(status); changed() }
-    fun effective(tracks: List<Track>): Map<String, Double> = buildMap {
+    fun effective(tracks: List<Track>, unresolved: MutableList<Track>? = null): Map<String, Double> = buildMap {
         tracks.forEach { track -> val match = match(track)
+            if (match.path == null) unresolved?.add(track)
             match.path?.let { this@FolderWeightsController.values[match.root]?.get(it) }?.let { put(track.key, it) }
         }
     }
