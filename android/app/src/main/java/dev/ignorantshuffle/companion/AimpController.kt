@@ -577,8 +577,12 @@ class AimpController(private val context: Context) {
     private fun readQueue(c: MediaController) = distinguishTracks(c.queue.orEmpty().map {
         val d = it.description
         val size = runCatching { d.extras?.getLong(android.provider.OpenableColumns.SIZE) }.getOrNull()
+        val audio = runCatching { AudioDetails(
+            d.extras?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { ms -> ms > 0 },
+            d.extras?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty()
+        ) }.getOrDefault(AudioDetails())
         Track(it.queueId, d.mediaId?.takeIf(String::isNotBlank), uri(d.mediaUri?.toString()),
-            d.title?.toString().orEmpty(), d.subtitle?.toString().orEmpty(), bytes = size?.takeIf { n -> n > 0 })
+            d.title?.toString().orEmpty(), d.subtitle?.toString().orEmpty(), bytes = size?.takeIf { n -> n > 0 }, audio = audio)
     })
 
     private fun snapshot(c: MediaController, compatibility: MediaControllerCompat?): SessionSnapshot {
@@ -638,6 +642,18 @@ class AimpController(private val context: Context) {
             if (metadata?.containsKey(MediaMetadata.METADATA_KEY_DURATION) == true)
                 metadata.getLong(MediaMetadata.METADATA_KEY_DURATION) else -1,
             state?.playbackSpeed ?: 0f, state?.lastPositionUpdateTime ?: 0, current)
+        if (current != null && metadata != null &&
+            (next.state == PlaybackState.STATE_PLAYING || next.state == PlaybackState.STATE_PAUSED) &&
+            (operation?.target == null || operation?.target == current.key)) {
+            val audio = AudioDetails(next.duration.takeIf { it > 0 } ?: current.audio.durationMs,
+                metadata.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty().ifBlank { current.audio.album },
+                next.artist, mediaUri)
+            if (folder.observe(current, audio)) {
+                model.balance(preferences.balanceListening, learningCounts(), preferences.balanceStrength)
+                model.smartWeights(preferences.smartWeights, learningScores())
+                applyWeights(preservePreview = true)
+            }
+        }
         actions = state?.actions ?: 0
         if (next.title != playback.title || next.state != playback.state || next.track?.key != playback.track?.key)
             log("Observed state=${next.state}; title=${next.title}; id=$mediaId; queueId=${current?.queueId}; position=${next.position}; actions=0x${actions.toString(16)}")

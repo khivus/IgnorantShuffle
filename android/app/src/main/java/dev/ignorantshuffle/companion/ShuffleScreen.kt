@@ -393,10 +393,10 @@ private fun PlaylistPage(m: AimpController, edit: (Track) -> Unit) {
                     }
                 }
             }
-            item { Text("Tap a track for file and weight details. Shared weights use real paths relative to your music folder. Unmatched entries use the default weight until linked; ambiguous tags require a file link.", style = MaterialTheme.typography.bodySmall) }
+            item { Text("Tap a track for file details. For matching titles, tap Weight and use Play to identify. Unmatched tracks use the default weight.", style = MaterialTheme.typography.bodySmall) }
         }
     }
-    linking?.let { track -> FileLinkDialog(m, track) { linking = null } }
+    linking?.let { track -> FileLinkDialog(m, track, edit) { linking = null } }
 }
 
 @Composable
@@ -889,25 +889,64 @@ private fun WeightPreset(selected: Boolean,onClick: () -> Unit,modifier: Modifie
 }
 
 @Composable
-private fun FileLinkDialog(m: AimpController, track: Track, close: () -> Unit) {
-    var search by remember { mutableStateOf(track.title) }
-    val files = remember(search, m.folder.files) { m.folder.files.filter {
-        search.isBlank() || it.path.contains(search, true) || it.title.contains(search, true) || it.artist.contains(search, true)
-    } }
-    AlertDialog(onDismissRequest = close, title = { Text("Link ${track.title}") }, text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (track.sessionOnly) "AIMP only distinguishes this row by queue ID. Link again after a playlist change or reconnect. The file weight stays saved."
-                else "Choose the actual file. Its weight is saved in the selected music root.")
-            OutlinedTextField(search, { search = it }, label = { Text("Search file, title or artist") }, singleLine = true)
-            LazyColumn(Modifier.heightIn(min = 100.dp, max = 300.dp)) {
-                itemsIndexed(files) { _, file ->
-                    TextButton(onClick = { m.linkFile(track, file.id); close() }, modifier = Modifier.fillMaxWidth()) { Text(m.folder.fileLabel(file)) }
+private fun FileLinkDialog(m: AimpController, track: Track, edit: (Track) -> Unit, close: () -> Unit) {
+    var search by remember(track.key) { mutableStateOf(track.title) }
+    val audio = m.folder.details(track)
+    val match = m.folder.match(track)
+    val files = remember(search, m.folder.files, audio, match) {
+        m.folder.files.filter {
+            search.isBlank() || it.path.contains(search, true) || it.title.contains(search, true) ||
+                it.artist.contains(search, true) || it.album.contains(search, true)
+        }.sortedWith(compareByDescending<LibraryFile> { it.root == match.root && it.path == match.path }
+            .thenBy { file -> audio.durationMs?.let { ms -> file.durationMs?.let { kotlin.math.abs(ms - it) } } ?: Long.MAX_VALUE })
+    }
+    AlertDialog(onDismissRequest = close, title = { Text(track.title, maxLines = 2, overflow = TextOverflow.Ellipsis) }, text = {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                val info = listOfNotNull(audio.artist.ifBlank { track.artist }, audio.album, audio.durationMs?.let(::clock),
+                    track.bytes?.let(::readableSize)).filter { it.isNotBlank() }
+                if (info.isNotEmpty()) Text("AIMP · " + info.joinToString(" · "), style = MaterialTheme.typography.titleSmall)
+                if (match.path != null) {
+                    Text(m.folder.description(track), style = MaterialTheme.typography.bodyMedium)
+                    Button(onClick = { close(); edit(track) }, enabled = m.ready()) { Text("Edit weight") }
+                } else {
+                    Text(match.description, style = MaterialTheme.typography.bodyMedium)
+                    if (m.playback.track?.key != track.key) {
+                        Text("Play this row to compare its duration and album with your files.", style = MaterialTheme.typography.bodySmall)
+                        FilledTonalButton(onClick = { m.play(track) }, enabled = m.ready() && track.selectable) {
+                            Text(if (m.pending) "Checking…" else "Play to identify")
+                        }
+                    }
+                    if (track.sessionOnly) Text("This link lasts until the playlist changes or reconnects. The file weight stays saved.",
+                        style = MaterialTheme.typography.bodySmall)
                 }
-                if (files.isEmpty()) item { Text("No files match. Clear the search or reindex your folder.") }
+                if (m.folder.busy) Text(m.folder.status, style = MaterialTheme.typography.bodySmall)
+                else if (files.isNotEmpty() && files.none { it.durationMs != null }) {
+                    Text("Refresh your music folders to read durations and albums.", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { m.folder.reload(true) }, enabled = !m.pending) { Text("Reindex files") }
+                }
             }
+            item {
+                OutlinedTextField(search, { search = it }, label = { Text("File, title, artist or album") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
+            }
+            itemsIndexed(files, key = { _, file -> file.id }) { _, file ->
+                OutlinedCard(onClick = { m.linkFile(track, file.id); close() }, enabled = m.ready(), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(file.path.substringAfterLast('/'), style = MaterialTheme.typography.titleSmall)
+                        if (file.details.isNotBlank()) Text(file.details, color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelLarge)
+                        val tags = listOf(file.artist, file.album, file.year).filter { it.isNotBlank() }
+                        if (tags.isNotEmpty()) Text(tags.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+                        Text(m.folder.filePath(file).substringBeforeLast('/'), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            if (files.isEmpty()) item { Text("No files match. Clear the search or reindex your folder.") }
         }
     }, confirmButton = { TextButton(onClick = close) { Text("Close") } }, dismissButton = {
-        TextButton(onClick = { m.linkFile(track, null); close() }) { Text("Automatic match") }
+        if (m.folder.hasLink(track))
+            TextButton(onClick = { m.linkFile(track, null); close() }, enabled = m.ready()) { Text("Automatic match") }
     })
 }
 

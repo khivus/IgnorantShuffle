@@ -90,6 +90,32 @@ class PortableWeightsTest {
         assertEquals(listOf(file.path, other.path), queue.map { matcher.match(it, links).path })
     }
 
+    @Test fun pickerShowsReadableFileDetails() {
+        assertEquals("700 B", readableSize(700))
+        assertEquals("750.00 KB", readableSize(750000))
+        assertEquals("5.00 GB", readableSize(5_000_000_000))
+        assertEquals("3:05 · 7.25 MB · 320 kbps",
+            file.copy(durationMs = 185400, bytes = 7250000, bitrate = 320000).details)
+    }
+    @Test fun playbackDurationAndAlbumResolveOtherwiseIdenticalTags() {
+        val studio = file.copy(durationMs = 180200, album = "Studio")
+        val live = file.copy(path = "Live/Song.flac", durationMs = 241100, album = "Live")
+        val matcher = LibraryMatcher(listOf(studio, live))
+        assertNull(matcher.match(track, emptyMap()).path)
+        assertEquals(live.path, matcher.match(track, emptyMap(), AudioDetails(241000)).path)
+        assertEquals(live.path, matcher.match(track.copy(artist = ""), emptyMap(), AudioDetails(241000)).path)
+        assertEquals(studio.path, matcher.match(track, emptyMap(), AudioDetails(album = "studio")).path)
+        assertNull(matcher.match(track, emptyMap(), AudioDetails(241000, "Studio")).path)
+        assertEquals(studio.path, matcher.match(track, mapOf(track.key to studio.id), AudioDetails(241000)).path)
+    }
+    @Test fun unknownAndNearEqualDurationsAreNotProof() {
+        for (duration in listOf(null, 180800L, 180000L)) {
+            val other = file.copy(path = "Other/Song.flac", durationMs = duration)
+            val matcher = LibraryMatcher(listOf(file.copy(durationMs = 180000), other))
+            assertNull(matcher.match(track, emptyMap(), AudioDetails(180000)).path)
+        }
+    }
+
     private class Documents : WeightDocuments {
         data class Entry(var name: String, var text: String)
         val entries = linkedMapOf<String, Entry>()

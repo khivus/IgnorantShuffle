@@ -48,14 +48,17 @@ class MusicFolderStore(private val context: Context) {
         return config to (0 until files.length()).map { i -> files.getJSONObject(i).let {
             val path = it.getString("path"); require(PortableWeights.relative(path)) { "Invalid cached relative path" }
             LibraryFile(path, it.getString("uri"), it.getString("title"), it.getString("artist"),
-                if (version == 1) roots.first().uri else it.getString("root"), it.optLong("bytes").takeIf { size -> size > 0 })
+                if (version == 1) roots.first().uri else it.getString("root"), it.optLong("bytes").takeIf { size -> size > 0 },
+                it.optLong("duration").takeIf { ms -> ms > 0 }, it.optString("album"), it.optString("year"),
+                it.optLong("bitrate").takeIf { rate -> rate > 0 })
         } }
     }
     fun save(config: FolderConfig, files: List<LibraryFile>) {
         val json = JSONObject().put("version", 2).put("transferRoot", config.root.orEmpty())
             .put("roots", JSONArray().apply { config.roots.forEach { put(JSONObject().put("uri", it.uri).put("label", it.label)) } })
             .put("links", JSONObject(config.links)).put("files", JSONArray().apply {
-                files.forEach { put(JSONObject().put("path", it.path).put("uri", it.uri).put("title", it.title).put("artist", it.artist).put("root", it.root).put("bytes", it.bytes)) }
+                files.forEach { put(JSONObject().put("path", it.path).put("uri", it.uri).put("title", it.title).put("artist", it.artist).put("root", it.root).put("bytes", it.bytes)
+                    .put("duration", it.durationMs).put("album", it.album).put("year", it.year).put("bitrate", it.bitrate)) }
             })
         val stream = cache.startWrite()
         try { stream.write(json.toString().toByteArray(Charsets.UTF_8)); cache.finishWrite(stream) }
@@ -77,14 +80,22 @@ class MusicFolderStore(private val context: Context) {
                 else if (node.mime.startsWith("audio/") || node.name.substringAfterLast('.', "").lowercase() in extensions) {
                     var title = node.name.substringBeforeLast('.', node.name)
                     var artist = ""
+                    var duration: Long? = null
+                    var bitrate: Long? = null
+                    var album = ""
+                    var year = ""
                     val metadata = MediaMetadataRetriever()
                     try {
                         metadata.setDataSource(context, node.uri)
                         title = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() } ?: title
                         artist = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty()
+                        duration = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.takeIf { it > 0 }
+                        album = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM).orEmpty()
+                        year = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR).orEmpty()
+                        bitrate = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()?.takeIf { it > 0 }
                     } catch (_: Exception) { /* Keep the real path for manual linking of unreadable tags. */ }
                     finally { runCatching { metadata.release() } }
-                    files.add(LibraryFile(path, node.uri.toString(), title, artist, tree.toString(), node.bytes))
+                    files.add(LibraryFile(path, node.uri.toString(), title, artist, tree.toString(), node.bytes, duration, album, year, bitrate))
                     if (files.size % 20 == 0) progress(files.size)
                 }
             }

@@ -5,7 +5,7 @@ import kotlin.math.pow
 
 data class Track(val queueId: Long, val mediaId: String?, val uri: String?, val title: String, val artist: String,
     val statisticsIdentity: String?=null, val bytes: Long? = null,
-    val discriminator: String? = null, val sessionOnly: Boolean = false) {
+    val discriminator: String? = null, val sessionOnly: Boolean = false, val audio: AudioDetails = AudioDetails()) {
     // Conservative app-local identity. Do not persist numeric queue IDs or guess file paths.
     val key: String = statisticsIdentity ?: run {
         val base = listOf(mediaId ?: uri ?: "unidentified", title, artist).joinToString("\u0000")

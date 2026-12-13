@@ -33,7 +33,24 @@ object PortableWeights {
 }
 
 data class MusicRoot(val uri: String, val label: String)
-data class LibraryFile(val path: String, val uri: String, val title: String, val artist: String, val root: String = "", val bytes: Long? = null) {
+fun readableSize(bytes: Long): String {
+    if (bytes < 1000) return "$bytes B"
+    val (unit, divisor) = when {
+        bytes >= 1_000_000_000 -> "GB" to 1_000_000_000.0
+        bytes >= 1_000_000 -> "MB" to 1_000_000.0
+        else -> "KB" to 1000.0
+    }
+    return String.format(Locale.ROOT, "%.2f %s", bytes / divisor, unit)
+}
+
+data class AudioDetails(val durationMs: Long? = null, val album: String = "", val artist: String = "", val uri: String? = null)
+
+data class LibraryFile(val path: String, val uri: String, val title: String, val artist: String, val root: String = "",
+    val bytes: Long? = null, val durationMs: Long? = null, val album: String = "", val year: String = "", val bitrate: Long? = null) {
+    val details get() = listOfNotNull(
+        durationMs?.let { String.format(Locale.ROOT, "%d:%02d", it / 60000, it / 1000 % 60) },
+        bytes?.let(::readableSize), bitrate?.let { "${(it + 500) / 1000} kbps" }
+    ).joinToString(" · ")
     val id get() = if (root.isEmpty()) path else "$root|$path"
 }
 data class FileMatch(val path: String?, val description: String, val root: String = "")
@@ -66,30 +83,51 @@ class LibraryMatcher(files: List<LibraryFile>) {
     private fun normalized(value: String) = Normalizer.normalize(value.trim(), Normalizer.Form.NFC).lowercase(Locale.ROOT)
     private fun metadata(title: String, artist: String) = normalized(title) to normalized(artist)
     private val tags = files.filter { it.title.isNotBlank() }.groupBy { metadata(it.title, it.artist) }
-    fun match(track: Track, links: Map<String, String>): FileMatch {
+    private val titles = files.groupBy { normalized(it.title) }
+    fun match(track: Track, links: Map<String, String>, details: AudioDetails = track.audio): FileMatch {
         val link = if (links.containsKey(track.linkKey)) track.linkKey else track.key
-        return match(link,track.uri,track.title,track.artist,links,track.bytes,track.mediaId)
+        return match(link,track.uri,track.title,track.artist,links,track.bytes,track.mediaId,details)
     }
-    fun match(key: String,uri: String?,title: String,artist: String,links: Map<String,String>, bytes: Long? = null, mediaId: String? = null): FileMatch {
+    fun match(key: String,uri: String?,title: String,artist: String,links: Map<String,String>, bytes: Long? = null, mediaId: String? = null, details: AudioDetails = AudioDetails()): FileMatch {
         links[key]?.let {
             return paths[it]?.let { file -> FileMatch(file.path, "Manually linked", file.root) } ?: FileMatch(null, "Linked file is missing; link again")
         }
         val direct = uri?.let { uris[it] ?: locations[storagePath(it)] }
+            ?: details.uri?.let { uris[it] ?: locations[storagePath(it)] }
             ?: mediaId?.let { uris[it] ?: locations[storagePath(it)] }
         if (direct?.size == 1) return FileMatch(direct.single().path, "Media URI", direct.single().root)
         if (title.isBlank()) return FileMatch(null, "Missing track title; link a file")
-        val matches = tags[metadata(title,artist)].orEmpty()
-        if (bytes != null && bytes > 0) {
-            val possible = matches.filter { it.bytes == null || it.bytes == bytes }
-            if (possible.size == 1 && possible.single().bytes == bytes)
-                return FileMatch(possible.single().path, "Title, artist and size", possible.single().root)
-            if (possible.isEmpty()) return FileMatch(null, "File size differs; link the correct file")
+        val performer = details.artist.ifBlank { artist }
+        val tagged = tags[metadata(title, performer)].orEmpty()
+        val duration = details.durationMs?.takeIf { it > 0 }
+        val byTitle = (performer.isBlank() || tagged.isEmpty()) && (duration != null || bytes != null)
+        val candidates = if (byTitle) titles[normalized(title)].orEmpty().filter {
+            performer.isBlank() || it.artist.isBlank() || normalized(it.artist) == normalized(performer)
+        } else tagged
+        if (candidates.isEmpty()) return FileMatch(null, "No matching tags. Play in AIMP or choose the file.")
+        // Unknown fields cannot rule out a competing file. Allow decoder rounding of up to one second.
+        val possible = candidates.filter { file ->
+            (bytes == null || file.bytes == null || file.bytes == bytes) &&
+            (duration == null || file.durationMs == null || kotlin.math.abs(file.durationMs - duration) <= 1000) &&
+            (details.album.isBlank() || file.album.isBlank() || normalized(file.album) == normalized(details.album))
         }
-        return when (matches.size) {
-            1 -> FileMatch(matches.single().path, "Unique title + artist match", matches.single().root)
-            0 -> FileMatch(null, "No matching file; link a file")
-            else -> FileMatch(null, "${matches.size} files share these tags; link the correct file")
+        val file = possible.singleOrNull()
+        if (file != null) {
+            val sizeMatch = bytes != null && file.bytes == bytes
+            val durationMatch = duration != null && file.durationMs != null
+            val albumMatch = details.album.isNotBlank() && file.album.isNotBlank()
+            if (sizeMatch || durationMatch || (!byTitle && (albumMatch || candidates.size == 1))) {
+                val reason = when {
+                    sizeMatch -> "File size"
+                    durationMatch -> "Playing time"
+                    albumMatch -> "Album"
+                    else -> "Unique title + artist match"
+                }
+                return FileMatch(file.path, reason, file.root)
+            }
         }
+        return FileMatch(null, if (possible.isEmpty()) "File details differ. Check the folder index."
+            else "AIMP’s details don’t identify a single file.")
     }
 }
 
