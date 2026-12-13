@@ -30,6 +30,11 @@ int main() {
         check(!p.index && p.remaining == 0, "Finite completion");
         p = plan_next({"a", "a", "b"}, {1, 1, 1}, {}, {"a"}, 0, true, "", .1);
         check(p.index == 2, "Finite duplicate identities share progress");
+        for (auto cooldown : {0, 1, 2}) {
+            p = plan_next({"a", "a", "b"}, {10, 10, 10}, {}, {}, cooldown, false, "", .51);
+            check(p.index == 2 && p.selection.eligible == 2 && p.selection.probability == .5,
+                "Repeated rows must not increase the probability, even in cooldown fallback");
+        }
         p = plan_next({"a"}, {0}, {}, {}, 0, false, "", 0);
         check(!p.index, "Zero never selected");
         for (int i = 0; i < 1000; ++i) {

@@ -22,8 +22,10 @@ CooldownPool cooldown_pool(const std::vector<std::string>& tracks, const std::ve
             if (positive.count(recent[i])) blocked.insert(recent[i]);
     }
     result.blocked = blocked.size();
+    // Repeated rows represent one ticket even without cooldown or during fallback.
+    std::set<std::string> seen;
     for (std::size_t i = 0; i < tracks.size(); ++i)
-        if (weights[i] == 0 || !blocked.count(tracks[i])) result.indices.push_back(i);
+        if (seen.insert(tracks[i]).second && !blocked.count(tracks[i])) result.indices.push_back(i);
     return result;
 }
 FinitePool finite_pool(const std::vector<std::string>& tracks, const std::vector<double>& weights,
