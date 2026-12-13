@@ -81,6 +81,73 @@ class IdentificationTest {
         assertEquals(listOf(a),player.selected)
     }
 
+    @Test fun droppedReturnAndSeekAreRetriedForPlayingAndPausedSources() {
+        for (playing in listOf(true, false)) {
+            val player = Player(playing)
+            var seeks = 0
+            val attempts = mutableListOf<Int>()
+            val unreliable = object : IdentificationPlayer by player {
+                override fun returnTo(track: Track, attempt: Int) {
+                    attempts.add(attempt)
+                    if (attempt > 0) player.select(track)
+                }
+                override fun seek(position: Long) {
+                    if (++seeks > 1) player.seek(position)
+                }
+            }
+            val result = IdentificationScan().run(unreliable, source, listOf(a)) { _, _ -> }
+            assertNull(result.problem)
+            assertEquals(listOf(0, 1), attempts)
+            assertEquals(2, seeks)
+            assertEquals(source, player.current)
+            assertEquals(24000L, player.position)
+            assertEquals(playing, player.playing)
+        }
+    }
+
+    @Test fun cancellationWhileSkipIsInFlightQueuesReturnBehindIt() {
+        val player = Player(true)
+        val scan = IdentificationScan()
+        val commands = mutableListOf<Track>()
+        val delayed = object : IdentificationPlayer by player {
+            override fun select(track: Track) {
+                commands.add(track)
+                scan.cancelled = true
+            }
+            override fun returnTo(track: Track, attempt: Int) {
+                commands.add(track)
+                player.select(track)
+            }
+        }
+        val result = scan.run(delayed, source, listOf(a)) { _, _ -> }
+        assertTrue(result.cancelled)
+        assertNull(result.problem)
+        assertEquals(listOf(a, source), commands)
+        assertEquals(24000L, player.position)
+        assertTrue(player.playing)
+    }
+
+    @Test fun failedReturnIsBoundedAndNeverSeeksTheProbe() {
+        val player = Player(true)
+        player.ignored = source
+        val result = IdentificationScan().run(player, source, listOf(a)) { _, _ -> }
+        assertNotNull(result.problem)
+        assertEquals(3, player.selected.count { it == source })
+        assertEquals(0L, player.position)
+        assertTrue(player.playing)
+    }
+
+    @Test fun externalSelectionDuringReturnStopsRetries() {
+        val player = Player(true)
+        player.ignored = source
+        player.onTick = { if (source in player.selected) player.current = b }
+        val scan = IdentificationScan()
+        scan.run(player, source, listOf(a)) { _, _ -> }
+        assertTrue(scan.replaced)
+        assertEquals(listOf(a, source), player.selected)
+        assertEquals(b, player.current)
+    }
+
     @Test fun wholeSecondSeekStillResumesPlayingSource() {
         val player = Player(true)
         player.position = 24987

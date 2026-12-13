@@ -22,6 +22,20 @@ class AimpIdentificationPlayer(private val controller: MediaController) : Identi
             state.position + elapsed, playing, state.state == PlaybackState.STATE_PAUSED)
     }
     override fun select(track: Track) = controls.skipToQueueItem(track.queueId)
+    override fun returnTo(track: Track, attempt: Int) {
+        val queue = controller.queue
+        val id = track.mediaId
+        if (queue != null) {
+            check(queue.any { it.queueId == track.queueId && it.description.mediaId == id }) {
+                "Original track is no longer in its playlist position"
+            }
+        }
+        val actions = controller.playbackState?.actions ?: 0L
+        if (attempt == 1 && id != null && queue?.count { it.description.mediaId == id } == 1 &&
+            actions and PlaybackState.ACTION_PLAY_FROM_MEDIA_ID != 0L) {
+            controls.playFromMediaId(id, null)
+        } else select(track)
+    }
     override fun pause() = controls.pause()
     override fun play() = controls.play()
     override fun seek(position: Long) = controls.seekTo(position)

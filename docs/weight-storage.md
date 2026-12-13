@@ -69,7 +69,8 @@ unresolved tracks** to retry the remaining entries. Automatic checks track
 attempts per row to avoid repeatedly playing ambiguous tracks.
 
 Scans need a playing or paused, seekable source. **Cancel** also requests
-restoration of the original track, position and play/pause state. If you
+restoration of the original track, position and play/pause state. The app
+checks each step and retries ignored commands up to twice. If you
 change playlists or disconnect AIMP during a scan, check playback in AIMP.
 AIMP may record its own playback history. IgnorantShuffle skips probe events
 for its queue, listening history, shuffle progress and smart weights.

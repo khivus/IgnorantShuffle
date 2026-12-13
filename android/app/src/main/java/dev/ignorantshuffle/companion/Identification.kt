@@ -18,6 +18,7 @@ data class ProbeSample(val row: Long, val mediaId: String?, val title: String, v
 interface IdentificationPlayer {
     fun sample(): ProbeSample
     fun select(track: Track)
+    fun returnTo(track: Track, attempt: Int) = select(track)
     fun pause()
     fun play()
     fun seek(position: Long)
@@ -45,24 +46,53 @@ class IdentificationScan {
         return null
     }
 
-    private fun restore(player: IdentificationPlayer, source: Track, start: ProbeSample) {
-        checkSession()
-        player.select(source)
-        check(await(player, true) { it.confirms(source) } != null) { "Original track not confirmed" }
-        checkSession()
-        player.pause()
-        check(await(player, true) { it.confirms(source) && it.paused } != null) { "Pause not confirmed" }
-        checkSession()
-        player.seek(start.position)
-        // AIMP may publish only whole seconds, even after a millisecond seek.
-        val positioned = await(player, true) {
-            it.confirms(source) && it.position >= 0 && abs(it.position - start.position) < 1000
-        } != null
-        if (start.playing) {
+    private fun restore(player: IdentificationPlayer, source: Track, start: ProbeSample, owned: Set<Long>) {
+        // AIMP may drop a command during the transition between two tracks. Wait for
+        // two consistent observations before issuing the next transport command.
+        fun observe(): ProbeSample {
             checkSession()
-            check(player.sample().confirms(source)) { "Original track changed before resume" }
-            player.play()
-            check(await(player, true) { it.confirms(source) && it.playing } != null) { "Resume not confirmed" }
+            val sample = player.sample()
+            if ((sample.playing || sample.paused) && sample.row >= 0 && sample.row !in owned) {
+                replaced = true
+                error("Playback changed outside the scan")
+            }
+            return sample
+        }
+        fun confirm(action: (Int) -> Unit, forceFirst: Boolean = false, accept: (ProbeSample) -> Boolean): Boolean {
+            repeat(3) { attempt ->
+                val current = observe()
+                if ((!forceFirst || attempt > 0) && accept(current)) {
+                    player.waitForUpdate()
+                    if (accept(observe())) return true
+                }
+                checkSession()
+                action(attempt)
+                var stable = false
+                repeat(20) {
+                    player.waitForUpdate()
+                    val matches = accept(observe())
+                    if (matches && stable) return true
+                    stable = matches
+                }
+            }
+            return false
+        }
+        fun onSource(action: () -> Unit) {
+            check(observe().confirms(source)) { "Original track changed during restore" }
+            action()
+        }
+        // Cancellation can arrive before AIMP has processed the outgoing skip.
+        // Queue the return behind it even if the source is still being reported.
+        check(confirm({ player.returnTo(source, it) }, forceFirst = cancelled) { it.confirms(source) }) {
+            "Original track not confirmed after three attempts"
+        }
+        check(confirm({ onSource(player::pause) }) { it.confirms(source) && it.paused }) { "Pause not confirmed" }
+        // AIMP may publish only whole seconds, even after a millisecond seek.
+        val positioned = confirm({ onSource { player.seek(start.position) } }) {
+            it.confirms(source) && it.paused && it.position >= 0 && abs(it.position - start.position) < 1000
+        }
+        if (start.playing) {
+            check(confirm({ onSource(player::play) }) { it.confirms(source) && it.playing }) { "Resume not confirmed" }
         }
         check(positioned) { "Playback position not confirmed" }
     }
@@ -73,6 +103,7 @@ class IdentificationScan {
         var changed = false
         var start: ProbeSample? = null
         var expectedRow = source.queueId
+        var requestedRow = source.queueId
         try {
             checkSession()
             start = await(player, false) { it.confirms(source) && it.position >= 0 }
@@ -87,13 +118,15 @@ class IdentificationScan {
                 // stale tags or ignore a skip without changing the active queue row.
                 val before = await(player, false) { (it.playing || it.paused) && it.row >= 0 }
                 if (cancelled) break
-                if (before == null || before.row != expectedRow) {
+                checkNotNull(before) { "AIMP playback state unavailable" }
+                if (before.row != expectedRow) {
                     replaced = true
                     error("Playback changed outside the scan")
                 }
                 checkSession()
                 if (track.queueId != expectedRow) {
                     changed = true
+                    requestedRow = track.queueId
                     player.select(track)
                 }
                 var last: AudioDetails? = null
@@ -113,6 +146,7 @@ class IdentificationScan {
                 if (found == null) {
                     if (cancelled) break
                     val active = player.sample()
+                    check(active.row >= 0) { "AIMP did not report the active track" }
                     if (active.row == expectedRow || active.row == track.queueId) {
                         expectedRow = active.row
                         continue
@@ -128,7 +162,7 @@ class IdentificationScan {
         } finally {
             if (changed && start != null && !replaced) {
                 progress(samples.size, null)
-                try { restore(player, source, start) }
+                try { restore(player, source, start, setOf(source.queueId, expectedRow, requestedRow)) }
                 catch (e: Exception) { problem = "Check playback in AIMP. ${e.message}" }
             }
         }
