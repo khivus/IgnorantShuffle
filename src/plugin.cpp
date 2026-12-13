@@ -82,8 +82,19 @@ std::wstring from_utf8(const std::string& text) {
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), result.data(), length);
     return result;
 }
+Ref<IAIMPFileInfo> item_info(IAIMPPlaylistItem* item) {
+    Ref<IAIMPFileInfo> info;
+    if (item) item->GetValueAsObject(AIMP_PLAYLISTITEM_PROPID_FILEINFO, IID_IAIMPFileInfo, info.out());
+    return info;
+}
 std::string track_key(IAIMPPlaylistItem* item) {
-    return utf8(wide(string_property(item, AIMP_PLAYLISTITEM_PROPID_FILENAME).get()));
+    auto name = wide(string_property(item, AIMP_PLAYLISTITEM_PROPID_FILENAME).get());
+    if (name.find(L"://") == std::wstring::npos && !std::filesystem::path(name).is_absolute()) {
+        const auto info = item_info(item);
+        const auto full = wide(string_property(info.get(), AIMP_FILEINFO_PROPID_FILENAME).get());
+        if (std::filesystem::path(full).is_absolute()) name = full;
+    }
+    return utf8(name);
 }
 bool same_object(IUnknown* first, IUnknown* second) {
     const auto a = query<IUnknown>(first, IID_IUnknown);
@@ -1430,6 +1441,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         const bool preserve = same_object(editor_playlist_.get(), playlist.get());
         std::vector<std::string> tracks;
         std::vector<TrackTableRow> rows;
+        std::map<std::wstring, std::vector<std::pair<std::size_t, int>>> labels;
         if (playlist) {
             for (int i = 0; i < playlist->GetItemCount(); ++i) {
                 Ref<IAIMPPlaylistItem> item;
@@ -1440,7 +1452,22 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
                 auto label = track_label(item.get());
                 const auto path = from_utf8(key);
                 if (label == path && key.find("://") == std::string::npos) label = std::filesystem::path(path).filename().wstring();
+                labels[label].emplace_back(rows.size(), i);
                 rows.push_back({std::move(label), path, {}, 0, 0});
+            }
+        }
+        for (const auto& group : labels) {
+            if (group.second.size() < 2) continue;
+            for (const auto& [index, position] : group.second) {
+                auto& row = rows[index];
+                Ref<IAIMPPlaylistItem> item;
+                if (SUCCEEDED(playlist->GetItem(position, IID_IAIMPPlaylistItem, item.out())) && item) {
+                    auto info = item_info(item.get());
+                    INT64 bytes = 0;
+                    if (info && SUCCEEDED(info->GetValueAsInt64(AIMP_FILEINFO_PROPID_FILESIZE, &bytes)) && bytes > 0)
+                        row.title += L"  [" + std::to_wstring(bytes) + L" bytes]";
+                }
+                row.title += L"  " + row.path;
             }
         }
         for (std::size_t i = 0; i < tracks.size(); ++i) {

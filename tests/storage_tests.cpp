@@ -36,6 +36,15 @@ int main() {
         check(storage.resolve(defaults, first).weight == 2.5, "An unsaved track uses the configured default.");
         storage.set_many({first}, 0); storage.set_many({second}, 25.5);
         check(storage.resolve(defaults, first).weight == 0 && storage.resolve(defaults, second).weight == 25.5, "Identical relative paths in different roots have independent weights.");
+        fs::create_directories(root / "Live");
+        const auto live = (root / "Live" / "Song.flac").u8string();
+        write(fs::u8path(first), "studio"); write(fs::u8path(live), "live");
+        storage.set_many({live}, 8);
+        storage.configure({root, other});
+        check(storage.resolve(defaults, live).weight == 8 && storage.resolve(defaults, first).weight == 0,
+            "Same filename in sibling folders survives reload with separate weights.");
+        storage.clear_many({live});
+        check(storage.resolve(defaults, first).weight == 0, "Clearing one version preserves the other.");
         Weights saved; saved.load(root / "IgnorantShuffle.weights.tsv");
         check(saved.entries().count("Artist/Song.flac") == 1 && saved.entries().count(first) == 0, "Only relative keys are saved in the root file.");
         check(!storage.target("https://radio/stream") && !storage.target((fixture / "outside.flac").u8string()), "URLs and unconfigured trees have no private fallback target.");
