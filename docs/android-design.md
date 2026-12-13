@@ -40,8 +40,11 @@ and listening history. Each selected music root has its own file index and
 privately; track weights never are. Matching spans the selected roots and
 uses location, then title/artist, file size, album and duration when available.
 Playback metadata supplements queue descriptions for the active row. Ambiguous matches
-require an explicit link. Links and queue requests tied only to a volatile row
-ID expire on catalog change or disconnect.
+require an explicit link. The private music-folder index stores links by media
+identity, recording details and, for repeated labels, position in a hash of the
+ordered title/artist list. Conflicting recording details cannot identify a
+unique file. Queue requests tied only to a volatile row ID expire on catalog
+change or disconnect.
 Weights I/O is serialized off the playback/UI thread. Each edit rereads its
 root file; import replaces it and export copies the original text. See
 [folder storage](shared-music-folder.md).

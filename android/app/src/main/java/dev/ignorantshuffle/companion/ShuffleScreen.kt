@@ -917,7 +917,7 @@ private fun FileLinkDialog(m: AimpController, track: Track, edit: (Track) -> Uni
                             Text(if (m.pending) "Checking…" else "Play to identify")
                         }
                     }
-                    if (track.sessionOnly) Text("This link lasts until the playlist changes or reconnects. The file weight stays saved.",
+                    if (track.sessionOnly) Text("This link is saved on this device. If AIMP gives both tracks identical details, keep their playlist order unchanged.",
                         style = MaterialTheme.typography.bodySmall)
                 }
                 if (m.folder.busy) Text(m.folder.status, style = MaterialTheme.typography.bodySmall)

@@ -42,20 +42,37 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
     private fun readRoots(config: FolderConfig) = config.roots.associate { root ->
         root.uri to SharedWeightFile.read(store.documents(Uri.parse(root.uri)))
     }
-    private var temporaryLinks by mutableStateOf(emptyMap<String, String>())
     private val observed = androidx.compose.runtime.mutableStateMapOf<String, AudioDetails>()
-    fun forgetTemporaryLinks() { temporaryLinks = emptyMap(); observed.clear() }
+    fun forgetPlaybackDetails() { observed.clear() }
     fun details(track: Track) = observed[track.key] ?: track.audio
     fun observe(track: Track, audio: AudioDetails): Boolean {
-        if (details(track) == audio) return false
         val before = match(track)
-        observed[track.key] = audio
+        if (details(track) != audio) observed[track.key] = audio
         val after = match(track)
+        if (!blocked && after.path != null && (track.playlistSlot != null || before.path == null)) {
+            val id = matcher.file(after)?.id
+            val owner = track.playlistSlot ?: track.linkKey
+            if (id != null && (config.links[owner] != id ||
+                    (config.links["alias:$owner"] == null && track.recordingKey(audio) != null))) {
+                val next = config.withLink(track, audio, id)
+                if (next != config) {
+                    // Enqueue before any later folder edit, without pausing playback for disk I/O.
+                    config = next
+                    val index = files
+                    worker.execute {
+                        try { store.save(next, index) }
+                        catch (e: Exception) { handler.post { event("Could not remember track link: ${e.message}") } }
+                    }
+                }
+            }
+        }
         return before.root != after.root || before.path != after.path
     }
-    private fun links(track: Track) = if (track.sessionOnly) temporaryLinks else config.links
-    fun hasLink(track: Track) = links(track).let { track.linkKey in it || track.key in it }
-    fun match(track: Track) = matcher.match(track, links(track), details(track))
+    fun hasLink(track: Track) = config.links.let {
+        track.linkKey in it || track.key in it || track.playlistSlot?.let(it::containsKey) == true ||
+            !it[track.recordingKey(details(track))].isNullOrEmpty()
+    }
+    fun match(track: Track) = matcher.match(track, config.links, details(track))
     fun filePath(file: LibraryFile): String {
         val label = config.roots.firstOrNull { it.uri == file.root }?.label.orEmpty()
         val root = if (config.roots.count { it.label == label } > 1) Uri.decode(file.root.substringAfterLast('/')) else label
@@ -176,30 +193,22 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         Snapshot(next, remaining, values - root, "Folder removed; its weights file was kept")
     }
     fun link(track: Track, id: String?) {
-        if (track.sessionOnly) {
-            temporaryLinks = if (id == null) temporaryLinks - track.key else temporaryLinks + (track.key to id)
-            changed()
-            return
+        val audio = details(track)
+        launch("Saving file link") {
+            check(id == null || files.any { it.id == id }) { "Choose an indexed music file" }
+            val next = config.withLink(track, audio, id)
+            store.save(next, files)
+            Snapshot(next, files, values, "File link saved")
         }
-        saveLink(track, id)
-    }
-    private fun saveLink(track: Track, id: String?) = launch("Saving file link") {
-        check(id == null || files.any { it.id == id }) { "Choose an indexed music file" }
-        val links = config.links.toMutableMap().apply {
-            remove(track.key)
-            if (id == null) remove(track.linkKey) else put(track.linkKey, id)
-        }
-        val next = config.copy(links = links.toMap()); store.save(next, files)
-        Snapshot(next, files, values, "File link saved")
     }
     fun edit(track: Track, value: Double?) {
         val match = match(track)
         val path = match.path ?: error("Link this playlist entry to a music file first")
-        // Keep a playback-assisted identification available before the next play.
-        val identified = if (!track.sessionOnly && track.mediaId != null && value != null &&
-            observed.containsKey(track.key) && matcher.match(track, config.links).path == null) matcher.file(match) else null
+        val audio = details(track)
+        val identified = if (value != null && (track.playlistSlot != null || hasLink(track) ||
+            matcher.match(track, config.links).path == null)) matcher.file(match) else null
         launch("Saving weight: $path") {
-            val next = if (identified == null) config else config.copy(links = config.links + (track.linkKey to identified.id))
+            val next = if (identified == null) config else config.withLink(track, audio, identified.id)
             if (next != config) store.save(next, files)
             val updated = SharedWeightFile.edit(store.documents(Uri.parse(match.root))) { if (value == null) it.remove(path) else it[path] = value }
             Snapshot(next, files, values + (match.root to updated), "Weight saved in music root")

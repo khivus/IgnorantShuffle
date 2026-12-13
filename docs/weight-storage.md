@@ -32,10 +32,16 @@ cannot prove two files are identical.
 In **Playlist**, tap **Weight** on an unmatched row. **Play to identify** starts
 that track in AIMP and compares its playback metadata with indexed files. If
 there is one match, tap **Edit weight**. Otherwise choose the correct file by
-folder, length and tags, then tap **Weight** again. Saving a weight remembers
-a playback-assisted match when a stable media ID is available. If AIMP exposes only
-temporary queue IDs to distinguish rows, link them again after a playlist change
-or reconnect. The weights remain in the music folders.
+folder, length and tags, then tap **Weight** again. Android remembers your
+choice and playback-assisted matches on this device across restarts and
+in-place updates. The weights remain in the music folders.
+
+When AIMP gives repeated tracks the same details, the app remembers their
+positions in the same ordered playlist. If you swap indistinguishable rows,
+check **Playlist → Change file link**. A changed playlist may need playback
+or a new link. Clearing Android app data or uninstalling removes local links.
+After upgrading from a version that kept some links only in memory, you may
+need to identify those tracks once.
 
 Songs without a saved root-file entry use **Default weight**, initially **5**.
 Windows URLs and tracks outside configured roots also use that default; their

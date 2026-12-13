@@ -566,7 +566,7 @@ class AimpController(private val context: Context) {
         val metadata: MediaMetadata?, val queue: List<Track>, val audioInfo: MediaController.PlaybackInfo?)
 
     private fun forgetTemporaryRows() {
-        folder.forgetTemporaryLinks()
+        folder.forgetPlaybackDetails()
         val temporary = tracks.filter { it.sessionOnly }.mapTo(hashSetOf()) { it.key }
         if (temporary.isNotEmpty()) {
             appQueue = appQueue.filterNot { it.key in temporary }

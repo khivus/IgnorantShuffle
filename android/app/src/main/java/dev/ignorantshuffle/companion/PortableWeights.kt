@@ -60,6 +60,35 @@ data class FolderConfig(val roots: List<MusicRoot> = emptyList(), val links: Map
     val label get() = roots.firstOrNull { it.uri == root }?.label ?: "No music folders selected"
 }
 
+// Stored alongside legacy links in music-folder.json. A recording shared by
+// conflicting choices is ambiguous and must never override a row-specific choice.
+fun FolderConfig.withLink(track: Track, details: AudioDetails, id: String?): FolderConfig {
+    val updated = links.toMutableMap()
+    val exact = track.linkKey.takeUnless { track.sessionOnly }
+    val slot = track.playlistSlot
+    val owner = slot ?: exact ?: return this
+    val previous = updated[owner] ?: exact?.let { updated[it] }
+    val oldEvidence = updated.remove("alias:$owner")
+    // Editing before playback must not discard details learned on a previous run.
+    val evidence = track.recordingKey(details) ?: oldEvidence
+    if (oldEvidence != null && (id == null || oldEvidence == evidence) && updated[oldEvidence] == previous)
+        updated.remove(oldEvidence)
+    if (!track.sessionOnly) updated.remove(track.key)
+    for (key in listOfNotNull(slot, exact)) {
+        if (id == null) updated.remove(key) else updated[key] = id
+    }
+    if (evidence != null) {
+        val existing = updated[evidence]
+        if (id == null) {
+            if (existing == previous || previous == null) updated.remove(evidence)
+        } else {
+            updated["alias:$owner"] = evidence
+            updated[evidence] = if (existing == null || existing == id) id else ""
+        }
+    }
+    return copy(links = updated)
+}
+
 // Compare Android external-storage document IDs across tree/document and file URIs.
 private fun storagePath(value: String): String? {
     if (value.startsWith("/")) return value
@@ -84,13 +113,29 @@ class LibraryMatcher(files: List<LibraryFile>) {
     private fun metadata(title: String, artist: String) = normalized(title) to normalized(artist)
     private val tags = files.filter { it.title.isNotBlank() }.groupBy { metadata(it.title, it.artist) }
     private val titles = files.groupBy { normalized(it.title) }
+    private fun saved(id: String) = paths[id]?.let { FileMatch(it.path, "Manually linked", it.root) }
+        ?: FileMatch(null, "Linked file is missing; link again")
+
     fun match(track: Track, links: Map<String, String>, details: AudioDetails = track.audio): FileMatch {
-        val link = if (links.containsKey(track.linkKey)) track.linkKey else track.key
-        return match(link,track.uri,track.title,track.artist,links,track.bytes,track.mediaId,details)
+        if (links.isNotEmpty()) {
+            (links[track.linkKey] ?: links[track.key])?.let { return saved(it) }
+            val slot = track.playlistSlot
+            val row = slot?.let { links[it] }
+            val evidence = track.recordingKey(details)
+            val oldEvidence = slot?.let { links["alias:$it"] }
+            // A sibling's first play cannot override an explicit choice made before playback.
+            if (row != null && (evidence == null || oldEvidence == null || oldEvidence == evidence))
+                return saved(row)
+            if (evidence != null) {
+                val recording = links[evidence]
+                if (!recording.isNullOrEmpty()) return saved(recording)
+            }
+        }
+        return match(track.key,track.uri,track.title,track.artist,emptyMap(),track.bytes,track.mediaId,details)
     }
     fun match(key: String,uri: String?,title: String,artist: String,links: Map<String,String>, bytes: Long? = null, mediaId: String? = null, details: AudioDetails = AudioDetails()): FileMatch {
         links[key]?.let {
-            return paths[it]?.let { file -> FileMatch(file.path, "Manually linked", file.root) } ?: FileMatch(null, "Linked file is missing; link again")
+            return saved(it)
         }
         val direct = uri?.let { uris[it] ?: locations[storagePath(it)] }
             ?: details.uri?.let { uris[it] ?: locations[storagePath(it)] }

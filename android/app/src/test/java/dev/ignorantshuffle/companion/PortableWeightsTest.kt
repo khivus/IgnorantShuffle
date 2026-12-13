@@ -116,6 +116,54 @@ class PortableWeightsTest {
         }
     }
 
+    @Test fun opaqueDuplicateLinksSurviveQueueRenumberingAndClearingOne() {
+        val other = file.copy(path = "Live/Song.flac")
+        val matcher = LibraryMatcher(listOf(file, other))
+        val original = distinguishTracks(listOf(track, track.copy(queueId = 8)))
+        val saved = FolderConfig().withLink(original[0], AudioDetails(), file.id)
+            .withLink(original[1], AudioDetails(), other.id)
+        assertFalse(saved.links.containsKey(original[0].key))
+        val updated = distinguishTracks(listOf(track.copy(queueId = 31, mediaId = "new"), track.copy(queueId = 12, mediaId = "new")))
+        assertEquals(listOf(file.path, other.path), updated.map { matcher.match(it, saved.links).path })
+        val cleared = saved.withLink(updated[0], AudioDetails(), null)
+        assertNull(matcher.match(updated[0], cleared.links).path)
+        assertEquals(other.path, matcher.match(updated[1], cleared.links).path)
+        val changed = distinguishTracks(updated.map { it.copy(discriminator = null) } + track.copy(title = "Different"))
+        assertNull(matcher.match(changed.first(), saved.links).path)
+    }
+    @Test fun recordingDetailsFollowReorderedDuplicatesAcrossChangedMediaIds() {
+        val other = file.copy(path = "Live/Song.flac")
+        val matcher = LibraryMatcher(listOf(file, other))
+        val first = AudioDetails(181253, "Studio")
+        val second = AudioDetails(241180, "Live")
+        val queue = distinguishTracks(listOf(track, track.copy(queueId = 8)))
+        val saved = FolderConfig().withLink(queue[0], first, file.id).withLink(queue[1], second, other.id)
+        val updated = distinguishTracks(listOf(track.copy(mediaId = "new-1", audio = second),
+            track.copy(queueId = 9, mediaId = "new-2", audio = first)))
+        assertEquals(listOf(other.path, file.path), updated.map { matcher.match(it, saved.links).path })
+        assertNull(LibraryMatcher(listOf(file)).match(updated.first(), saved.links).path)
+    }
+    @Test fun learningOneDuplicateDoesNotOverrideItsSiblingOrLosePlaybackDetailsOnEdit() {
+        val other = file.copy(path = "Live/Song.flac")
+        val matcher = LibraryMatcher(listOf(file, other))
+        val queue = distinguishTracks(listOf(track, track.copy(queueId = 8)))
+        val audio = AudioDetails(181200)
+        val saved = FolderConfig().withLink(queue[0], AudioDetails(), file.id)
+            .withLink(queue[1], AudioDetails(), other.id).withLink(queue[0], audio, file.id)
+        assertEquals(other.path, matcher.match(queue[1], saved.links, audio).path)
+        val edited = saved.withLink(queue[0], AudioDetails(), file.id)
+        assertEquals(file.path, matcher.match(track.copy(mediaId = "new"), edited.links, audio).path)
+    }
+    @Test fun identicalRecordingDetailsKeepSeparateRowChoices() {
+        val other = file.copy(path = "Live/Song.flac")
+        val matcher = LibraryMatcher(listOf(file, other))
+        val audio = AudioDetails(180000, "Album")
+        val queue = distinguishTracks(listOf(track, track.copy(queueId = 8)))
+        val saved = FolderConfig().withLink(queue[0], audio, file.id).withLink(queue[1], audio, other.id)
+        assertEquals(listOf(file.path, other.path), queue.map { matcher.match(it, saved.links, audio).path })
+        assertNull(matcher.match(track.copy(mediaId = "different"), saved.links, audio).path)
+    }
+
     private class Documents : WeightDocuments {
         data class Entry(var name: String, var text: String)
         val entries = linkedMapOf<String, Entry>()

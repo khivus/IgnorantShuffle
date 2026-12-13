@@ -1,11 +1,19 @@
 package dev.ignorantshuffle.companion
 
 import java.security.MessageDigest
+import java.text.Normalizer
+import java.util.Locale
 import kotlin.math.pow
+
+private fun linkText(value: String) = Normalizer.normalize(value.trim(), Normalizer.Form.NFC).lowercase(Locale.ROOT)
+
+private fun linkDigest(text: String) = java.util.Base64.getUrlEncoder().withoutPadding()
+    .encodeToString(MessageDigest.getInstance("SHA-256").digest(text.toByteArray()))
 
 data class Track(val queueId: Long, val mediaId: String?, val uri: String?, val title: String, val artist: String,
     val statisticsIdentity: String?=null, val bytes: Long? = null,
-    val discriminator: String? = null, val sessionOnly: Boolean = false, val audio: AudioDetails = AudioDetails()) {
+    val discriminator: String? = null, val sessionOnly: Boolean = false, val audio: AudioDetails = AudioDetails(),
+    val playlistSlot: String? = null) {
     // Conservative app-local identity. Do not persist numeric queue IDs or guess file paths.
     val key: String = statisticsIdentity ?: run {
         val base = listOf(mediaId ?: uri ?: "unidentified", title, artist).joinToString("\u0000")
@@ -28,6 +36,13 @@ data class Track(val queueId: Long, val mediaId: String?, val uri: String?, val 
             else -> key
         }
     }
+    val labelIdentity by lazy { linkText(title) + "\u0000" + linkText(artist) }
+    fun recordingKey(details: AudioDetails): String? {
+        val location = uri ?: details.uri
+        if (location != null) return "location:" + linkDigest(location)
+        if (bytes == null && details.durationMs == null) return null
+        return "recording:" + linkDigest(listOf(labelIdentity, bytes, details.durationMs, linkText(details.album)).joinToString("\u0000"))
+    }
     val selectable get() = mediaId != null || uri != null || queueId >= 0
 }
 
@@ -44,9 +59,17 @@ fun distinguishTracks(queue: List<Track>): List<Track> {
         }
     }
     val remaining = located.groupingBy { it.key }.eachCount()
-    return located.map { track ->
-        if (remaining[track.key] == 1 || track.uri != null || track.queueId < 0) track
-        else track.copy(discriminator = "${track.discriminator}:row:${track.queueId}", sessionOnly = true)
+    val labels = located.groupingBy { it.labelIdentity }.eachCount()
+    // Reuse an occurrence only in the same ordered catalog. Queue and media IDs may be regenerated.
+    val catalog by lazy { linkDigest(located.joinToString("\u0001") { it.labelIdentity }) }
+    return located.mapIndexed { index, track ->
+        val opaque = remaining[track.key] != 1 && track.uri == null && track.queueId >= 0
+        val slot = if (labels[track.labelIdentity] != 1) "playlist:$catalog:$index" else null
+        when {
+            opaque -> track.copy(discriminator = "${track.discriminator}:row:${track.queueId}", sessionOnly = true, playlistSlot = slot)
+            slot != null -> track.copy(playlistSlot = slot)
+            else -> track
+        }
     }
 }
 
