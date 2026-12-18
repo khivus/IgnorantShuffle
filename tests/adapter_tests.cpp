@@ -658,10 +658,10 @@ struct PluginChecks {
         { std::ofstream input(fixture / L"import.tsv", std::ios::binary); input << "# imported\r\n0\tfirst.flac\r\n"; }
         plugin.transfer_file(fixture / L"import.tsv", false, music);
         plugin.transfer_file(fixture / L"export.tsv", true, music);
-        std::ifstream exported(fixture / L"export.tsv", std::ios::binary);
-        const std::string exact{std::istreambuf_iterator<char>(exported), {}}; exported.close();
-        check(exact == "# imported\r\n0\tfirst.flac\r\n" && plugin.effective_weight(track_key(&first)).weight == 0,
-            "Transfers copy exactly and refresh real playback weights.");
+        ignorant::Weights exported; exported.load(fixture / L"export.tsv");
+        check(exported.entries().size()==1 && exported.get("first.flac")==0 &&
+            plugin.effective_weight(track_key(&first)).weight == 0,
+            "Transfers preserve the effective explicit weights and refresh playback.");
         check(!fs::exists(fixture / L"weights.tsv") && !fs::exists(fixture / L"profile.tsv"), "No private weights files were created.");
         ShowWindow(settings, SW_SHOWNOACTIVATE); UpdateWindow(settings); capture_preview(settings, L"weight-storage-settings.bmp");
         ShowWindow(editor, SW_SHOWNOACTIVATE); UpdateWindow(editor); capture_preview(editor, L"weight-storage-editor.bmp");
@@ -1382,6 +1382,7 @@ struct PluginChecks {
                 "Plugin lifecycle must produce and flush diagnostic logs.");
         }
         std::filesystem::remove(profile / L"IgnorantShuffle" / L"preferences.ini");
+        std::filesystem::remove(opted_out.device_settings_file());
         std::filesystem::remove(profile / L"IgnorantShuffle" / L"plugin.log");
         std::filesystem::remove(profile / L"IgnorantShuffle");
         std::filesystem::remove(profile);
@@ -1969,28 +1970,35 @@ struct PluginChecks {
         ignorant::SharedSettings expected;expected.default_weight=7.5;expected.cooldown=12;expected.learning.smart=true;
         expected.encode().save(file);plugin.reload_shared_settings();check(plugin.weights_.fallback()==5,"Disabled sharing leaves local rules unchanged");
         plugin.share_settings_=true;plugin.reload_shared_settings();check(plugin.weights_.fallback()==7.5 && plugin.cooldown_==12 && plugin.statistics_.options.smart,"Opt-in loads shared rules and learning");
-        auto remote=expected.encode();remote.set("cooldown",24);remote.save(file);
-        bool conflict=false;try{plugin.publish_shared_settings();}catch(...){conflict=true;}
-        check(conflict && ignorant::SharedSettings::decode(remote).cooldown==24,"Concurrent shared changes reject publishing");
-        plugin.reload_shared_settings();plugin.cooldown_=9;plugin.publish_shared_settings();ignorant::Weights saved;saved.load(file);
-        check(ignorant::SharedSettings::decode(saved).cooldown==9 && std::filesystem::exists(file.wstring()+L".bak"),"Publishing preserves a backup and writes common settings");
+        ignorant::TimedValues peer;
+        ignorant::stamp_value(peer, {}, "cooldown", 24);
+        ignorant::stamp_value(peer, {}, "default", 8);
+        ignorant::publish_device_values(root,"settings","android-peer",peer);
         plugin.minimum_weight_ = 4;
-        remote = saved;
-        remote.set("default", 8);
-        remote.save(file);
         plugin.save_preferences();
-        saved.load(file);
-        check(saved.entries().at("minimum") == 4 && plugin.weights_.fallback() == 8,
-            "Saving a local minimum merges a remote change to a different field.");
-        remote = saved; remote.set("minimum", 6); remote.save(file);
-        plugin.minimum_weight_ = 5;
+        plugin.reload_shared_settings();
+        check(plugin.cooldown_==24 && plugin.minimum_weight_==4 && plugin.weights_.fallback()==8,
+              "Per-key merge combines the Android edits and the Windows edit.");
+        plugin.cooldown_=9;
         plugin.save_preferences();
-        saved.load(file);
-        check(saved.entries().at("minimum") == 6, "A stale same-field edit preserves the remote value.");
-        plugin.shared_edits_.clear();
-        plugin.minimum_weight_ = 1;
-        saved.set("minimum",0);saved.save(file);bool invalid=false;try{plugin.reload_shared_settings();}catch(...){invalid=true;}
-        check(invalid && plugin.cooldown_==9 && plugin.minimum_weight_==1,"Invalid shared data preserves current rules");
+        plugin.reload_shared_settings();
+        check(plugin.cooldown_==9 && plugin.weights_.fallback()==8,
+              "A subsequent edit to the same setting wins.");
+        plugin.share_settings_=false;
+        plugin.reload_shared_settings();
+        check(plugin.weights_.fallback()==5 && plugin.minimum_weight_==4 && plugin.cooldown_==9,
+              "Device mode restores local rules and keeps the device's own edits.");
+        plugin.share_settings_=true;
+        plugin.reload_shared_settings();
+        check(plugin.weights_.fallback()==8 && plugin.cooldown_==9,
+              "Combined mode restores the per-key winners without re-stamping them.");
+        ignorant::Weights original;original.load(file);
+        check(original.entries()==expected.encode().entries(),"The legacy settings baseline remains unchanged.");
+        auto invalid=ignorant::read_device_values(root,"settings");
+        ignorant::stamp_value(peer,invalid,"minimum",0);
+        ignorant::publish_device_values(root,"settings","android-peer",peer);
+        bool failed=false;try{plugin.reload_shared_settings();}catch(...){failed=true;}
+        check(failed && plugin.cooldown_==9 && plugin.minimum_weight_==4,"Invalid shared data preserves applied settings.");
         plugin.Finalize();manager.active=nullptr;std::filesystem::remove_all(root);
     }
     static void run() {

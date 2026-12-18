@@ -42,7 +42,7 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         }
     }
     private fun readRoots(config: FolderConfig) = config.roots.associate { root ->
-        root.uri to SharedWeightFile.read(store.documents(Uri.parse(root.uri)))
+        root.uri to DeviceValues.effective(DeviceValues.read(store.documents(Uri.parse(root.uri)), "weights"))
     }
     private val observed = androidx.compose.runtime.mutableStateMapOf<String, AudioDetails>()
     fun forgetPlaybackDetails(keep: Set<String> = emptySet()) {
@@ -206,7 +206,7 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         val root = MusicRoot(uri.toString(), store.label(uri))
         val next = config.copy(roots = config.roots.filter { it.uri != root.uri } + root, transferRoot = root.uri)
         val allFiles = files.filter { it.root != root.uri } + indexed
-        val weights = SharedWeightFile.edit(store.documents(uri)) { }
+        val weights = DeviceValues.effective(DeviceValues.read(store.documents(uri), "weights"))
         store.save(next, allFiles)
         Snapshot(next, allFiles, values + (root.uri to weights), "Music folder added", checkCopies = true)
     }
@@ -276,7 +276,7 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         launch("Saving weight: $path") {
             val next = if (identified == null) config else config.withLink(track, audio, identified.id)
             if (next != config) store.save(next, files)
-            val updated = editCopies(copies, value) { store.documents(Uri.parse(it)) }
+            val updated = editCopies(copies, value, origin) { store.documents(Uri.parse(it)) }
             Snapshot(next, files, values + updated, "Weight saved for ${copies.size} file(s)")
         }
     }
@@ -295,14 +295,18 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
     private fun importInto(root: String, text: String) {
         check(config.roots.any { it.uri == root }) { "The import's music root is no longer configured" }
         launch("Replacing music-root weights file") {
-            val updated = SharedWeightFile.replace(store.documents(Uri.parse(root)), text)
+            val docs = store.documents(Uri.parse(root))
+            val before = DeviceValues.read(docs, "weights")
+            val edits = before.keys.associateWith<String, Double?> { null } + PortableWeights.parse(text)
+            DeviceValues.publish(docs, "weights", origin, DeviceValues.weightChanges(before, edits))
+            val updated = DeviceValues.effective(DeviceValues.read(docs, "weights"))
             Snapshot(config, files, values + (root to updated), "Weights file replaced")
         }
     }
     fun export(copy: (String) -> Unit) {
         val root = config.root ?: error("Choose a music root for export")
         launch("Copying music-root weights file") {
-            copy(SharedWeightFile.text(store.documents(Uri.parse(root))))
+            copy(PortableWeights.write(DeviceValues.effective(DeviceValues.read(store.documents(Uri.parse(root)), "weights"))))
             Snapshot(config, files, values, "Weights file exported")
         }
     }

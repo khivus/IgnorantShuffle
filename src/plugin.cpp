@@ -228,15 +228,6 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
     HWND rules_dialog_=nullptr;
     SettingsWindow settings_window_;
     bool share_settings_=false;
-    std::filesystem::path shared_root_;
-    std::map<std::string,double> shared_before_;
-    bool shared_exists_=false;
-    struct SharedEdit { double before, after; };
-    std::map<std::string, SharedEdit> shared_edits_;
-    std::map<std::string, double> shared_local_;
-    bool applying_shared_ = false;
-    ULONGLONG next_shared_poll_ = 0;
-
     ignorant::SharedSettings common_settings() const {
         ignorant::SharedSettings value;
         value.default_weight = weights_.fallback();
@@ -248,104 +239,95 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         return value;
     }
 
-    void check_shared_conflicts(const std::filesystem::path& root) {
-        for (const auto& entry : std::filesystem::directory_iterator(root)) {
-            if (entry.path().filename().wstring().rfind(L"IgnorantShuffle.settings.sync-conflict", 0) == 0)
-                throw std::runtime_error("Resolve the Syncthing settings conflict before publishing");
-        }
+    ignorant::TimedValues device_settings_, observed_settings_;
+    std::map<std::string,double> applied_settings_;
+    bool applying_shared_ = false;
+    ULONGLONG next_shared_poll_ = 0;
+
+    std::filesystem::path device_settings_file() const {
+        return preferences_file_.wstring() + L".device-settings.tsv";
     }
 
-    void sync_shared_settings() {
-        if (!share_settings_ || music_folders_.empty()) return;
-        const auto root = music_folders_.front();
-        const auto file = root / ignorant::shared_settings_filename;
-        if (shared_root_ != root && !shared_edits_.empty())
-            throw std::runtime_error("An unsynced edit belongs to another music folder");
-        if (!shared_edits_.empty()) {
-            check_shared_conflicts(root);
-            const bool exists = std::filesystem::exists(file);
-            if (!exists && std::filesystem::exists(file.wstring() + L".bak"))
-                throw std::runtime_error("Restore the shared settings backup before publishing");
-            ignorant::Weights values;
-            values.load(file);
-            const auto before = values.entries();
-            if (exists) {
-                const auto canonical = ignorant::SharedSettings::decode(values).encode();
-                for (const auto& [key, edit] : shared_edits_) {
-                    const auto current = canonical.entries().at(key);
-                    if (current != edit.before && current != edit.after)
-                        throw std::runtime_error("Shared setting changed on another device: " + key);
-                    values.set(key, edit.after);
-                }
-            } else {
-                if (shared_exists_) throw std::runtime_error("Shared settings file is missing");
-                values = common_settings().encode();
-            }
-            if (!exists || values.entries() != before) {
-                ignorant::Weights check;
-                check.load(file);
-                if (std::filesystem::exists(file) != exists || check.entries() != before)
-                    throw std::runtime_error("Shared settings changed during save");
-                if (exists) std::filesystem::copy_file(file, file.wstring() + L".bak", std::filesystem::copy_options::overwrite_existing);
-                values.save(file);
-            }
-            shared_edits_.clear();
-            reload_shared_settings();
-            return;
+    void load_device_settings() {
+        if (!device_settings_.empty()) return;
+        ignorant::Weights saved;
+        if (!preferences_file_.empty()) saved.load(device_settings_file());
+        device_settings_ = ignorant::decode_timed_values(saved, statistics_origin_);
+        const auto current = common_settings().encode();
+        for (const auto& [key, value] : current.entries()) device_settings_.try_emplace(key, ignorant::TimedValue{0, "", value});
+        applied_settings_ = current.entries();
+        if (!preferences_file_.empty() && saved.entries().empty())
+            ignorant::encode_timed_values(device_settings_).save(device_settings_file());
+    }
+
+    bool capture_device_settings(bool publish_all = false) {
+        if (applying_shared_) return false;
+        load_device_settings();
+        const auto current = common_settings().encode();
+        auto next = device_settings_;
+        for (const auto& [key, value] : current.entries()) {
+            if (key == "version") continue;
+            if (publish_all) ignorant::stamp_value(next, observed_settings_, key, next.at(key).value);
+            else if (applied_settings_.at(key) != value) ignorant::stamp_value(next, observed_settings_, key, value);
         }
-        ignorant::Weights remote;
-        remote.load(file);
-        if (root != shared_root_ || std::filesystem::exists(file) != shared_exists_ ||
-            remote.entries() != shared_before_) reload_shared_settings();
+        const auto encoded = ignorant::encode_timed_values(next);
+        const bool edited = encoded.entries() != ignorant::encode_timed_values(device_settings_).entries();
+        if (!preferences_file_.empty() && edited)
+            encoded.save(device_settings_file());
+        device_settings_ = std::move(next);
+        applied_settings_ = current.entries();
+        return edited;
     }
 
     void check_shared_settings() {
-        try { sync_shared_settings(); }
-        catch (const std::exception& error) {
-            settings_window_.feedback(from_utf8(error.what()));
-        }
+        try { reload_shared_settings(); }
+        catch (const std::exception& error) { settings_window_.feedback(from_utf8(error.what())); }
     }
 
     void reload_shared_settings() {
-        if(!share_settings_)return;
-        if(music_folders_.empty())throw std::runtime_error("Choose a music folder first");
-        const auto root=music_folders_.front();const auto file=root/ignorant::shared_settings_filename;
-        if(!std::filesystem::exists(file) && std::filesystem::exists(file.wstring()+L".bak"))throw std::runtime_error("Restore the shared settings backup before reloading");
-        ignorant::Weights values;values.load(file);
-        const bool exists=std::filesystem::exists(file);
-        if(exists){
-            const auto value=ignorant::SharedSettings::decode(values);
-            weights_.set_default(value.default_weight);minimum_weight_=value.minimum;cooldown_=value.cooldown;if(cooldown_qualified_only_!=value.cooldown_qualified_only)recent_tracks_.clear();cooldown_qualified_only_=value.cooldown_qualified_only;
-            const bool changed_finite=finite_!=value.finite;finite_=value.finite;
-            statistics_.options=value.learning;statistics_.options_changed();
-            if(changed_finite){reset_finite_progress();}
-            applying_shared_ = true;
-            save_preferences();
-            applying_shared_ = false;
-            changed();refresh_cooldown_preview();update_monitor();
-            if (rules_dialog_) refresh_rules_controls(rules_dialog_);
-            if (storage_dialog_) refresh_storage_controls(storage_dialog_);
+        load_device_settings();
+        if (!share_settings_) apply_device_settings({});
+        observed_settings_.clear();
+        if (!music_folders_.empty()) {
+            const auto& root = music_folders_.front();
+            ignorant::TimedValues edits;
+            for (const auto& [key, value] : device_settings_) if (value.time > 0) edits.emplace(key,value);
+            ignorant::publish_device_values(root, "settings", statistics_origin_, edits);
+            observed_settings_ = ignorant::read_device_values(root, "settings");
         }
-        shared_root_=root;shared_before_=values.entries();shared_exists_=exists;
-        shared_local_ = common_settings().encode().entries();
-        settings_window_.feedback(exists?L"Shared settings loaded.":L"No shared file yet. Publish current settings to create it.");
+        if (share_settings_) apply_device_settings(observed_settings_);
     }
+
+    void apply_device_settings(const ignorant::TimedValues& remote) {
+        ignorant::Weights values;
+        for (const auto& [key, value] : device_settings_) if (value.value) values.set(key,*value.value);
+        for (const auto& [key, value] : remote)
+            if (value.value && device_settings_.count(key)) values.set(key,*value.value);
+        const auto value=ignorant::SharedSettings::decode(values);
+        if (values.entries() == common_settings().encode().entries()) return;
+
+        weights_.set_default(value.default_weight);minimum_weight_=value.minimum;cooldown_=value.cooldown;
+        if(cooldown_qualified_only_!=value.cooldown_qualified_only)recent_tracks_.clear();
+        cooldown_qualified_only_=value.cooldown_qualified_only;
+        const bool changed_finite=finite_!=value.finite;finite_=value.finite;
+        statistics_.options=value.learning;statistics_.options_changed();
+        if(changed_finite)reset_finite_progress();
+        applied_settings_=values.entries();
+        applying_shared_ = true;
+        try { save_preferences(); } catch (...) { applying_shared_ = false; throw; }
+        applying_shared_ = false;
+        changed();refresh_cooldown_preview();update_monitor();
+        if (rules_dialog_) refresh_rules_controls(rules_dialog_);
+        if (storage_dialog_) refresh_storage_controls(storage_dialog_);
+        settings_window_.feedback(share_settings_?L"Latest synced settings applied.":L"This device's settings applied.");
+    }
+
     void publish_shared_settings() {
-        if(!share_settings_)throw std::runtime_error("Enable shared settings first");
-        if(music_folders_.empty() || shared_root_!=music_folders_.front())throw std::runtime_error("Reload shared settings before publishing");
-        if (!shared_edits_.empty()) { sync_shared_settings(); return; }
-        check_shared_conflicts(shared_root_);
-        const auto file=shared_root_/ignorant::shared_settings_filename;
-        ignorant::Weights before;before.load(file);
-        if(std::filesystem::exists(file)!=shared_exists_ || before.entries()!=shared_before_)throw std::runtime_error("Settings changed on another device. Reload before publishing");
-        ignorant::SharedSettings value;value.default_weight=weights_.fallback();value.minimum=minimum_weight_;value.cooldown=cooldown_;value.cooldown_qualified_only=cooldown_qualified_only_;value.finite=finite_;value.learning=statistics_.options;
-        auto values=before;const auto encoded=value.encode();for(const auto& entry:encoded.entries())values.set(entry.first,entry.second);
-        if(!shared_exists_ || values.entries()!=before.entries()) {
-            if(shared_exists_)std::filesystem::copy_file(file,file.wstring()+L".bak",std::filesystem::copy_options::overwrite_existing);
-            values.save(file);shared_before_=values.entries();shared_exists_=true;
-        }
-        shared_local_ = value.encode().entries();
-        settings_window_.feedback(L"Shared settings published. Sync the file with your music.");
+        if(music_folders_.empty())throw std::runtime_error("Choose a music folder first");
+        observed_settings_=ignorant::read_device_values(music_folders_.front(),"settings");
+        capture_device_settings(true);
+        reload_shared_settings();
+        settings_window_.feedback(L"This device's settings are ready to sync.");
     }
     ignorant::LibraryStatistics statistics_;
     std::uint64_t session_rolls_ = 0;
@@ -435,17 +417,9 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         }
         preferences_error_ = (success && sharing_saved) ? L"" : L"Could not save window preferences; changes apply to this session.";
         if (!success || !sharing_saved) log_.write("preferences.error", "Could not save preferences.ini");
-        if (!applying_shared_ && share_settings_ && !music_folders_.empty() &&
-            shared_root_ == music_folders_.front() && !shared_local_.empty()) {
-            const auto current = common_settings().encode();
-            for (const auto& [key, value] : current.entries()) {
-                const auto old = shared_local_.at(key);
-                if (value == old) continue;
-                const auto [edit, inserted] = shared_edits_.try_emplace(key, SharedEdit{old, value});
-                if (!inserted) edit->second.after = value;
-            }
-            shared_local_ = current.entries();
-            if (!shared_edits_.empty()) check_shared_settings();
+        if (!applying_shared_) {
+            try { if (capture_device_settings()) check_shared_settings(); }
+            catch (const std::exception& error) { settings_window_.feedback(from_utf8(error.what())); }
         }
     }
     void load_preferences() {
@@ -523,7 +497,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
     void set_storage(const std::vector<std::filesystem::path>& roots) {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
         ignorant::WeightStorage next;
-        try { next.configure(roots); adjustment_storage_.configure(next.roots(),statistics_origin_); }
+        try { next.configure(roots,"IgnorantShuffle.weights.tsv",statistics_origin_); adjustment_storage_.configure(next.roots(),statistics_origin_); }
         catch (const std::exception& error) { storage_error_ = from_utf8(error.what()); request_monitor_update(); throw; }
         storage_ = std::move(next); music_folders_ = storage_.roots(); storage_error_.clear();
         statistics_.configure(statistics_origin_,profile_dir_/L"statistics-cache",music_folders_);statistics_.poll(true);
@@ -1552,7 +1526,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         if (path.empty()) return;
         std::lock_guard<std::recursive_mutex> lock(mutex_);
         transfer_file(path, save, root);
-        storage_status(window, (save ? L"Copied weights file from " : L"Replaced weights file in ") + root.wstring());
+        storage_status(window, (save ? L"Exported combined weights from " : L"Imported weights into ") + root.wstring());
     }
     void storage_status(HWND window, const std::wstring& prefix = L"") {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -1560,7 +1534,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         if (!status.empty()) status += L"\r\n";
         if (!storage_error_.empty()) status += L"Error: " + storage_error_ + L"\r\n";
         if (music_folders_.empty()) status += L"Add music roots before saving track weights. Unconfigured tracks use the default weight.";
-        for (const auto& root : music_folders_) status += (root / L"IgnorantShuffle.weights.tsv").wstring() + L"\r\n";
+        for (const auto& root : music_folders_) status += root.wstring() + L"\r\n";
         SetDlgItemTextW(window, IDC_STORAGE_STATUS, status.c_str());
     }
     void apply_storage_dialog(HWND window) {
@@ -1641,8 +1615,8 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
                 const auto id = LOWORD(wparam);
                 if(HIWORD(wparam)!=BN_CLICKED)return FALSE;
                 if (id == IDOK || id == IDCANCEL) ShowWindow(self->settings_window_.handle(),SW_HIDE);
-                else if(id==IDC_SHARE_SETTINGS){self->share_settings_=IsDlgButtonChecked(window,id)==BST_CHECKED;self->save_preferences();if(self->share_settings_)self->reload_shared_settings();else {self->shared_edits_.clear();self->settings_window_.feedback(L"Sharing is off. Current settings stay on this device.");}}
-                else if(id==IDC_RELOAD_SETTINGS){self->reload_shared_settings();self->shared_edits_.clear();}
+                else if(id==IDC_SHARE_SETTINGS){self->share_settings_=IsDlgButtonChecked(window,id)==BST_CHECKED;self->save_preferences();self->reload_shared_settings();}
+                else if(id==IDC_RELOAD_SETTINGS)self->reload_shared_settings();
                 else if(id==IDC_PUBLISH_SETTINGS)self->publish_shared_settings();
                 else if (id == IDC_BROWSE_MUSIC) self->browse_music_folder(window);
                 else if (id == IDC_APPLY_STORAGE) self->apply_storage_dialog(window);
@@ -1661,6 +1635,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
     }
     std::filesystem::path choose_file(HWND window, bool save) {
         wchar_t filename[32768] = L"";
+        if (save) lstrcpyW(filename, L"IgnorantShuffle-weights-export.tsv");
         OPENFILENAMEW options{};
         options.lStructSize = sizeof(options);
         options.hwndOwner = window;
@@ -1682,7 +1657,9 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         }
         if (id == IDOK || id == IDCANCEL) { ShowWindow(settings_window_.handle(),SW_HIDE); return; }
         if (id == IDC_REFRESH) {
+            storage_.reload();
             adjustment_storage_.configure(storage_.roots(),statistics_origin_);
+            check_shared_settings();
             changed();refresh_cooldown_preview();refresh(window);update_monitor();
         }
         if (id == IDC_SELECT_ALL) {
@@ -1857,7 +1834,7 @@ public:
             log_.write("plugin.start", "version=" + std::string(ignorant::build_version) + " core=" + ignorant::core_version + " arch=" + std::string(sizeof(void*) == 8 ? "x64" : "x86") + " pid=" + std::to_string(GetCurrentProcessId()));
             preferences_file_ = profile_dir_ / L"preferences.ini";
             load_preferences();
-            try { storage_.configure(music_folders_); adjustment_storage_.configure(storage_.roots(),statistics_origin_); }
+            try { storage_.configure(music_folders_,"IgnorantShuffle.weights.tsv",statistics_origin_); adjustment_storage_.configure(storage_.roots(),statistics_origin_); }
             catch (const std::exception& error) { storage_error_ = from_utf8(error.what()); log_.write("storage.error", error.what()); }
             statistics_.configure(statistics_origin_,profile_dir_/L"statistics-cache",music_folders_);statistics_.poll(true);
             try{reload_shared_settings();}catch(const std::exception& e){preferences_error_=from_utf8(e.what());log_.write("settings.shared.error",e.what());}

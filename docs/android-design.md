@@ -36,7 +36,7 @@ be pending at a time, with a bounded confirmation timeout.
 
 Queue IDs are volatile. Persistent Android identities are used only for file links
 and listening history. Each selected music root has its own file index and
-`IgnorantShuffle.weights.tsv`. Indexes, root selections and links are cached
+per-device weight files. Indexes, root selections and links are cached
 privately; track weights never are. Matching spans the selected roots and
 uses location, then title/artist, file size, album and duration when available.
 Playback metadata supplements queue descriptions for the active row. Ambiguous matches

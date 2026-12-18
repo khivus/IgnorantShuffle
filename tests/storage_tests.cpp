@@ -1,4 +1,5 @@
 #include "weight_storage.h"
+#include "shared_settings.h"
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -112,6 +113,34 @@ int main() {
             "Learning updates the local contribution independently of the combined cap.");
         check(contents(legacy) == legacy_text && contents(weights_file) == base_file,
             "Adjustment edits preserve the legacy baseline file and base weights.");
+
+        const auto synced = fixture / "Synced library";
+        fs::create_directories(synced);
+        const auto sync_fixture = fs::u8path(PORTABLE_WEIGHTS_FIXTURE).parent_path() / "device-sync";
+        for (const auto& entry : fs::directory_iterator(sync_fixture)) fs::copy_file(entry, synced / entry.path().filename());
+        const auto synced_track = (synced / "Album" / "Song.flac").u8string();
+        WeightStorage synced_weights;
+        synced_weights.configure({synced}, "IgnorantShuffle.weights.tsv", "windows-pc");
+        auto current_rules = SharedSettings().encode();
+        for (const auto& [key, record] : read_device_values(synced, "settings")) current_rules.set(key, record.value.value());
+        const auto rules = SharedSettings::decode(current_rules);
+        Weights synced_defaults; synced_defaults.set_default(rules.default_weight);
+        AdjustmentStorage synced_adjustments;
+        synced_adjustments.configure({synced}, "windows-pc");
+        const auto base = synced_weights.resolve(synced_defaults, synced_track).weight;
+        check(rules.cooldown == 8 && rules.minimum == 2 && base == 6 &&
+            std::abs(base * (1 + synced_adjustments.resolve(synced_track)->combined) - 6.3) < 1e-12,
+            "The same mixed-device fixture combines latest rules, base-weight resets and summed learning.");
+        check(synced_weights.resolve(synced_defaults,(synced/"Album"/"Tie.flac").u8string()).weight == 3 &&
+            synced_weights.resolve(synced_defaults,(synced/"Album"/"Excluded.flac").u8string()).weight == 0,
+            "Timestamp ties are deterministic and exclusion stays distinct from a reset.");
+        synced_adjustments.edit({{synced_track, 0}}, Edit::ResetAll, .15);
+        synced_weights.set_many({synced_track}, 10);
+        const auto published = read_device_values(synced, "weights").at("Album/Song.flac");
+        check(published.value == 10 && published.time > 1700000000200 && published.origin == "windows-pc" &&
+            synced_adjustments.resolve(synced_track)->combined == 0 &&
+            contents(synced/"IgnorantShuffle.weights.android-phone.tsv") == contents(sync_fixture/"IgnorantShuffle.weights.android-phone.tsv"),
+            "A weight edit and adjustment reset operate independently and do not rewrite the peer shard.");
         const auto imported = fixture / "import.tsv", exported = fixture / "export.tsv";
         const std::string exact = "\xef\xbb\xbf# comment\r\n2.5000\tArtist/Song.flac\r\n";
         write(imported, exact); storage.transfer(root, imported, false); storage.transfer(root, exported, true);

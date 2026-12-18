@@ -1,10 +1,11 @@
-# Share weights and statistics between Windows and Android
+# Sync weights, settings, adjustments and statistics between devices
 
 [Back to README](../README.md)
 
-Both apps use **`IgnorantShuffle.weights.tsv` in each music root**. The file stores
-individual song weights keyed by paths relative to that root. There is one file
-per library and no private or folder/playlist-specific fallback layer.
+Each installation writes **`IgnorantShuffle.weights.<device-id>.tsv`** in each
+music root. Both apps read all device files and use the latest edit for each
+root-relative song path. Resetting a song to the default is an edit and can
+supersede an older weight. An explicit weight of zero still excludes the song.
 
 For example, `D:\Music\Artist\Song.flac` and Android's
 `Music/Artist/Song.flac` share the key `Artist/Song.flac`. Select `D:\Music` on
@@ -18,11 +19,11 @@ Windows and `Music` on Android, rather than their `Artist` subfolder.
 3. Set individual song weights in either app. On Android, use **Link music file**
    for unmatched/ambiguous playlist entries. File links and indexes stay on the
    device; weights are saved only in the linked file's music root.
-4. Copy or sync `IgnorantShuffle.weights.tsv` together with the matching music
-   subfolders. Reload weights in the receiving app. These apps do not sync files
-   automatically. Avoid simultaneous edits on both devices.
+4. Sync the matching music folders and their device files. Reload weights on
+   Android or use **Apply / reload** in Windows **Music folders**.
 
-**Import** replaces the selected root's weights file; **Export** copies it exactly.
+**Import** replaces the selected root's effective weights. **Export** writes the
+combined explicit weights as a regular TSV.
 On Android, both buttons are in **Music folders > Music-folder weights**, beside the
 root controls. With multiple roots, use the radio choices to select the desired
 root before transferring. Files from different roots remain
@@ -31,16 +32,36 @@ the configured default weight until linked. Changing a filename or relative path
 requires changing its weight entry or assigning the weight again.
 
 For provider/file errors, restore access or fix the file and reload. If only a
-`.bak` survives, restore it as `IgnorantShuffle.weights.tsv` first. Existing data
-is retained when a save fails; removing a root from settings does not delete its
-weights file. Old private/override files are not used; see
+`.bak` survives, restore it to the original filename first. Removing a root
+from settings leaves its files in place. See
 [existing-installation guidance](weight-storage.md#existing-installations).
+
+## Settings and smart adjustments
+
+**Use latest settings across devices** selects how a device applies shuffle rules
+and learning options. With the toggle off it uses its own values. With it on, each
+setting uses the latest edit it has received. In either mode, edits sync through
+`IgnorantShuffle.settings.<device-id>.tsv` in the first configured music root.
+Use **Publish this device's settings** to send the whole local configuration as
+fresh edits. Appearance, permissions, playback integration, and the selector
+itself are local.
+
+The latest timestamp wins independently for each song and each setting.
+Identical timestamps are resolved by device ID. Keep automatic date and time
+enabled, since an offline edit from a clock that is ahead can otherwise win.
+Applying a received value does not publish it again. The old canonical settings
+and weights files remain readable as the baseline for fields and tracks without
+newer edits. Reconcile any legacy conflict copies before upgrading all writers.
+Keep the canonical legacy files and the current device files in sync.
+
+Smart adjustments still sum each device's contribution for the current reset
+generation. [Saved smart adjustments](smart-adjustments.md)
 
 ## Statistics alongside weights
 
 Both versions also save **`IgnorantShuffle.statistics.<device-id>.tsv`** files in
 each configured music root. Include **all** of these files in the same local
-folder-copy/sync job as `IgnorantShuffle.weights.tsv`. Statistics stay separate
+folder-copy/sync job as weights. Statistics stay separate
 from weights and logs; weight-only Import/Export still transfers only weights.
 The applications do not upload files or provide a server/cloud backup service.
 A sync tool you configure controls where its own copies go.
@@ -63,8 +84,8 @@ can be linked to files; unlinked history stays pending until linked. Removing a
 root never deletes its files. Renaming/moving music changes its track identity.
 
 **Pause collection** pauses this device only. Other devices' imported totals can
-still change. Learning settings and pause choices are device preferences; shared
-play counts and feedback drive future choices on both platforms. Live finite-pass
+still change. The pause choice stays local. Learning options can use device or
+synced settings. Shared play counts and feedback drive future choices on both platforms. Live finite-pass
 progress, queued items, diagnostic logs and the already published next roll remain
 local. This is file synchronization, not remote playback control.
 
@@ -86,9 +107,8 @@ devices. Connect both PC and phone to the always-on laptop and share the same
 folder with them. A direct PC/phone connection is optional. The laptop holds
 updates until the other device reconnects; PC and phone need not be online
 together. Before the phone leaves home, background IgnorantShuffle to flush its
-statistics, then let Syncthing finish. When it returns, let synchronization finish
-before editing shared weights/settings. Offline listening is supported: each
-installation has its own statistics shard.
+statistics, then let Syncthing finish. Offline edits to weights, settings and
+smart adjustments are supported. Sync all devices before a global adjustment reset.
 
 Enable **Staggered File Versioning**, for example 30 days, on the laptop as a
 recovery aid. It archives remote replacements/deletions, not edits made locally
@@ -113,8 +133,9 @@ does not delete it; it remains available for local recovery.
 | File | Writer policy |
 | --- | --- |
 | `IgnorantShuffle.statistics.<device-id>.tsv` | Each installation writes its own shard; everyone reads all shards. |
-| `IgnorantShuffle.weights.tsv` | One shared file: finish syncing before editing on a different device. |
-| `IgnorantShuffle.settings.tsv` | Optional. Both apps load from the first music root and publish fields changed locally. Sync before editing the same setting on another device. |
+| `IgnorantShuffle.weights.<device-id>.tsv` | One writer per file. Latest edit for each song applies. |
+| `IgnorantShuffle.settings.<device-id>.tsv` | One writer per file. Latest edit for each setting applies in combined mode. |
+| `IgnorantShuffle.adjustments.<device-id>.tsv` | One writer per file. Contributions sum after the latest reset. |
 | AIMP profiles, app databases, preferences, caches and logs | Keep local, outside the synced music folder. |
 
 Do not synchronize or clone the Windows AIMP profile between the PC and laptop:
@@ -124,17 +145,14 @@ one-writer-per-shard rule. If you already cloned a profile, stop both AIMP copie
 back up the profiles, remove only the `[Statistics]` `Device` entry on one machine,
 then restart it so it generates a fresh identity. Keep the old shards/history.
 
-A server hub and slower writes reduce churn, but cannot merge concurrent offline
-edits to a common weights/settings file. For fully independent offline editing,
-those formats would need per-device edit records and a conflict-resolution policy;
-the current formats do not provide that. Use one device for music tag/playlist
-edits as well if other apps modify the same audio or playlist files.
+Use one device for music tag or playlist edits if other apps modify the same
+audio or playlist files.
 
 For existing `sync-conflict` copies, pause playback and sync, then back up **all**
 variants before resolving anything. Do not blindly delete statistics variants or
 concatenate TSVs. Statistics use latest revisions per record ID; differing data at
 the same revision needs investigation and is preserved/reported by the app.
-Weights/settings need a deliberate choice or manual entry-by-entry merge. Resume
+Legacy weights/settings need a deliberate choice or manual entry-by-entry merge. Resume
 sync after reconciliation. Exact filenames and variants are needed to determine
 whether a particular conflict came from a copied identity, temporary file, or
 multiple writers; write frequency alone does not establish its cause.

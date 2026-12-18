@@ -203,159 +203,129 @@ class AimpController(private val context: Context) {
     fun acknowledge(message: String) { feedback = message; feedbackSequence++ }
     private val sharedStore = context.getSharedPreferences("shared-settings", Context.MODE_PRIVATE)
     var shareSettings by mutableStateOf(sharedStore.getBoolean("enabled", false)); private set
-    var sharedSettingsStatus by mutableStateOf("Sharing is off"); private set
+    var sharedSettingsStatus by mutableStateOf("Using this device's settings"); private set
     private val sharedWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val settingsOrigin = statisticsDeviceOrigin(context)
     private var applyingShared = false
     private var sharedGeneration = 0L
-    private var sharedBefore: String? = null
+    private var settingsIo = false
+    private var settingsQueued = false
     private var sharedRoot: String? = null
+    private var deviceSettings: Map<String, DeviceValues.Record>? = null
+    private var observedSettings = emptyMap<String, DeviceValues.Record>()
     private val sharedSettingsRoot get() = folder.config.roots.firstOrNull()?.uri
     private fun commonSettings() = PortableSettings(settings, preferences.balanceListening, preferences.balanceStrength, preferences.smartWeights)
-    fun changeSharedSettings(enabled: Boolean) {
-        sharedGeneration++; sharedStore.edit().putBoolean("enabled", enabled).apply(); shareSettings = enabled
-        sharedSettingsStatus = if(enabled) "Loading shared settings" else "Sharing is off; current settings stay on this device"
-        acknowledge(sharedSettingsStatus)
-        if(enabled) loadSharedSettings(automaticLoad = false)
+
+    private fun localSettings(): Map<String, DeviceValues.Record> {
+        deviceSettings?.let { return it }
+        val records = sharedStore.getString("deviceValues", null)?.let {
+            DeviceValues.decode(PortableWeights.parse(it), settingsOrigin)
+        }.orEmpty().toMutableMap()
+        commonSettings().values().forEach { (key, value) -> records.putIfAbsent(key, DeviceValues.Record(0, "", value)) }
+        val pending = sharedStore.getString("pendingPatch", null)?.let(PortableWeights::parse)
+        pending?.filterKeys { it in records && it != "version" }?.forEach { (key, value) ->
+            DeviceValues.stamp(records, emptyMap(), key, value, System.currentTimeMillis())
+        }
+        storeDeviceSettings(records)
+        return records
     }
-    fun reloadSharedSettings() {
-        if (publishingSettings) return
-        sharedStore.edit().remove("pendingPatch").remove("pendingRoot").apply()
-        loadSharedSettings(automaticLoad = false)
+
+    private fun storeDeviceSettings(records: Map<String, DeviceValues.Record>) {
+        check(sharedStore.edit().putString("deviceValues", PortableWeights.write(DeviceValues.encode(records)))
+            .remove("pendingPatch").remove("pendingRoot").commit()) { "Cannot save this device's settings" }
+        deviceSettings = records
     }
-    private fun loadSharedSettings(automaticLoad: Boolean) {
-        if(!shareSettings) return
-        if (sharedStore.contains("pendingPatch")) { publishPendingSettings(); return }
-        val root = sharedSettingsRoot ?: run { sharedSettingsStatus = "Choose a music folder first"; acknowledge(sharedSettingsStatus); return }
-        val generation = ++sharedGeneration; val localBefore = commonSettings()
+
+    fun changeSharedSettings(enabled: Boolean) = guarded {
+        localSettings()
+        sharedGeneration++
+        sharedStore.edit().putBoolean("enabled", enabled).apply()
+        shareSettings = enabled
+        if (!enabled) applyDeviceSettings(emptyMap())
+        loadSharedSettings()
+    }
+
+    fun reloadSharedSettings() = guarded { loadSharedSettings() }
+
+    private fun applyDeviceSettings(remote: Map<String, DeviceValues.Record>) {
+        val local = DeviceValues.effective(localSettings())
+        val effective = local + DeviceValues.effective(remote).filterKeys { it in local }
+        val value = PortableSettings.decode(PortableWeights.write(effective))
+        if (value == commonSettings()) return
+        applyingShared = true
+        try {
+            configure(value.rules)
+            check(settings == value.rules) { "Cannot apply synced shuffle rules" }
+            changePreferences(preferences.copy(balanceListening = value.balance, balanceStrength = value.balanceStrength, smartWeights = value.smart))
+            check(commonSettings() == value) { "Cannot apply all synced settings" }
+        } finally { applyingShared = false }
+    }
+
+    private fun loadSharedSettings() {
+        if (storageError != null) return
+        val local = localSettings()
+        if (!shareSettings && !pending) applyDeviceSettings(emptyMap())
+        val root = sharedSettingsRoot ?: run {
+            if (!pending) applyDeviceSettings(emptyMap())
+            sharedSettingsStatus = "Using this device's settings"
+            return
+        }
+        if (settingsIo) { settingsQueued = true; return }
+        val generation = sharedGeneration
+        val merged = shareSettings
+        settingsIo = true
         sharedWorker.execute {
-            runCatching {
-                val docs = PortableSettings.documents(MusicFolderStore(context).documents(Uri.parse(root)))
-                SharedWeightFile.read(docs)
-                docs.find(PortableWeights.FILENAME)?.let(docs::read)
-            }.onSuccess { text -> handler.post {
-                if(!shareSettings || sharedSettingsRoot != root || generation != sharedGeneration) return@post
-                try {
-                    check(!pending && storageError == null) { "Wait for playback confirmation and restore local settings access before reloading" }
-                    check(commonSettings() == localBefore) { "Local settings changed while loading; reload again" }
-                    val value = text?.let(PortableSettings::decode)
-                    val baselineKey = "loaded:$root"
-                    val signature = value?.encode()
-                    if (automaticLoad && signature != null && sharedStore.getString(baselineKey, null) == signature) {
-                        sharedRoot = root; sharedBefore = text
-                        sharedSettingsStatus = if (value == commonSettings()) "Shared settings are up to date" else "Local settings kept; shared settings have not changed"
-                        return@post
-                    }
-                    val changed = value != null && value != commonSettings()
-                    applyingShared = true
-                    if(changed) {
-                        configure(value.rules)
-                        check(settings == value.rules) { "Cannot apply shared rules; local settings preserved" }
-                        changePreferences(preferences.copy(balanceListening = value.balance, balanceStrength = value.balanceStrength, smartWeights = value.smart))
-                    }
-                    check(value == null || commonSettings() == value) { "Cannot apply shared settings completely" }
-                    sharedStore.edit().putString(baselineKey, signature).apply()
-                    sharedRoot = root; sharedBefore = text
-                    sharedSettingsStatus = if(value == null) "No shared file yet. Use Publish current settings to create it." else if(changed) "Shared settings loaded" else "Shared settings are up to date"
-                    if(changed) acknowledge(sharedSettingsStatus)
-                } catch(e: Exception) { sharedSettingsStatus = "Shared settings unchanged: ${e.message}"; acknowledge(sharedSettingsStatus) }
-                finally { applyingShared = false }
-            } }.onFailure { e -> handler.post { sharedSettingsStatus = "Shared settings unavailable: ${e.message}"; acknowledge(sharedSettingsStatus) } }
+            val result = runCatching {
+                val docs = MusicFolderStore(context).documents(Uri.parse(root))
+                DeviceValues.publish(docs, "settings", settingsOrigin, local.filterValues { it.time > 0 })
+                DeviceValues.read(docs, "settings")
+            }
+            handler.post {
+                settingsIo = false
+                if (generation == sharedGeneration && root == sharedSettingsRoot) {
+                    result.onSuccess { remote ->
+                        sharedRoot = root
+                        observedSettings = remote
+                        if (!pending && storageError == null) {
+                            runCatching { applyDeviceSettings(if (merged) remote else emptyMap()) }.onSuccess {
+                                sharedSettingsStatus = if (merged) "Using latest synced settings" else "Using this device's settings"
+                            }.onFailure { sharedSettingsStatus = "Cannot apply synced settings: ${it.message}" }
+                        }
+                    }.onFailure { sharedSettingsStatus = "Settings sync pending: ${it.message}" }
+                }
+                if (settingsQueued) { settingsQueued = false; loadSharedSettings() }
+            }
         }
     }
+
     private val sharedPoll = object : Runnable {
         override fun run() {
-            if (shareSettings && !publishingSettings && !pending && sharedSettingsRoot != null) {
-                loadSharedSettings(automaticLoad = true)
-            }
+            if (!settingsIo && !pending && sharedSettingsRoot != null && storageError == null) loadSharedSettings()
             handler.postDelayed(this, 5000)
         }
     }
 
-    private var publishingSettings = false
     private fun queueSharedSettingsSave(before: PortableSettings, initialize: Boolean = false) {
-        if (!shareSettings || applyingShared) return
-        val root = sharedSettingsRoot ?: return
-        val existing = sharedStore.getString("pendingPatch", null)
-        check(existing == null || sharedStore.getString("pendingRoot", null) == root) {
-            "An unsynced edit belongs to another music folder"
-        }
-        val patch = existing?.let(PortableWeights::parse).orEmpty().toMutableMap()
+        if (applyingShared) return
+        val device = localSettings().toMutableMap()
+        val observed = if (sharedRoot == sharedSettingsRoot) observedSettings else emptyMap()
         val previous = before.values()
-        for ((key, value) in commonSettings().values()) {
-            val old = previous.getValue(key)
-            if (value != old) {
-                patch.putIfAbsent("base/$key", old)
-                patch[key] = value
-            }
+        val now = System.currentTimeMillis()
+        val current = commonSettings().values()
+        for ((key, value) in current) {
+            if (key == "version") continue
+            if (initialize) DeviceValues.stamp(device, observed, key, device.getValue(key).value, now)
+            else if (value != previous[key]) DeviceValues.stamp(device, observed, key, value, now)
         }
-        if (initialize && patch.isEmpty()) {
-            for ((key, value) in commonSettings().values()) patch["seed/$key"] = value
-        }
-        if (patch.isEmpty()) return
-        if (sharedRoot == root && sharedBefore == null)
-            for ((key, value) in previous) patch.putIfAbsent("seed/$key", value)
+        if (device == deviceSettings) return
+        storeDeviceSettings(device)
         sharedGeneration++
-        check(sharedStore.edit().putString("pendingPatch", PortableWeights.write(patch))
-            .putString("pendingRoot", root).commit()) { "Cannot queue shared settings save" }
-        publishPendingSettings()
+        loadSharedSettings()
     }
-    fun publishSharedSettings() = guarded { queueSharedSettingsSave(commonSettings(), initialize = true) }
-    private fun publishPendingSettings() {
-        if (!shareSettings || publishingSettings) return
-        val payload = sharedStore.getString("pendingPatch", null) ?: return
-        val root = sharedSettingsRoot ?: run {
-            sharedSettingsStatus = "Saved on this device; choose a music folder to finish sharing"
-            return
-        }
-        if (sharedStore.getString("pendingRoot", null) != root) {
-            sharedSettingsStatus = "An unsynced edit belongs to another music folder"
-            return
-        }
-        publishingSettings = true
-        sharedWorker.execute {
-            runCatching {
-                val patch = PortableWeights.parse(payload)
-                val docs = PortableSettings.documents(MusicFolderStore(context).documents(Uri.parse(root)))
-                SharedWeightFile.edit(docs) { values ->
-                    check(docs.names().none { it.startsWith("IgnorantShuffle.settings.sync-conflict", ignoreCase = true) }) {
-                        "Resolve the Syncthing settings conflict before publishing"
-                    }
-                    PortableSettings.applyPatch(values, patch)
-                }
-                requireNotNull(docs.find(PortableWeights.FILENAME)).let(docs::read).also(PortableSettings::decode)
-            }.onSuccess { text -> handler.post {
-                publishingSettings = false
-                val queued = sharedStore.getString("pendingPatch", null)
-                if (queued == payload) {
-                    sharedStore.edit().remove("pendingPatch").remove("pendingRoot").commit()
-                } else if (queued != null && sharedStore.getString("pendingRoot", null) == root) {
-                    val latest = PortableWeights.parse(queued).toMutableMap()
-                    val published = PortableSettings.decode(text).values()
-                    val sent = PortableWeights.parse(payload)
-                    for ((key, value) in sent.filterKeys { !it.contains('/') && it != "initialize" }) {
-                        if (published[key] == value && latest["base/$key"] == sent["base/$key"] && key in latest) {
-                            if (latest[key] == value) {
-                                latest.remove(key)
-                                latest.remove("base/$key")
-                            } else latest["base/$key"] = value
-                        }
-                    }
-                    val edit = sharedStore.edit()
-                    if (latest.keys.any { !it.contains('/') }) edit.putString("pendingPatch", PortableWeights.write(latest))
-                    else edit.remove("pendingPatch").remove("pendingRoot")
-                    edit.commit()
-                }
-                if (sharedSettingsRoot == root) { sharedRoot = root; sharedBefore = text }
-                sharedSettingsStatus = "Settings saved on this device and in the shared file"
-                acknowledge(sharedSettingsStatus)
-                loadSharedSettings(automaticLoad = true)
-            } }.onFailure { e -> handler.post {
-                publishingSettings = false
-                val message = "Saved on this device; shared save pending: ${e.message}"
-                if (sharedSettingsStatus != message) acknowledge(message)
-                sharedSettingsStatus = message
-            } }
-        }
+
+    fun publishSharedSettings() = guarded {
+        check(sharedSettingsRoot != null) { "Choose a music folder first" }
+        queueSharedSettingsSave(commonSettings(), initialize = true)
     }
     fun enqueue(track: Track, atBeginning: Boolean = false) = guarded {
         check(track.selectable && !pending) { "Wait for playback confirmation" }
@@ -397,6 +367,7 @@ class AimpController(private val context: Context) {
         try {
             val loaded = store.load()
             settings = loaded.first; weights = emptyMap()
+            localSettings()
             model.configure(settings, weights)
         } catch (e: Exception) { storageError = e.toString(); log("Saved settings unreadable; preserved: $e") }
     }
@@ -948,7 +919,7 @@ class AimpController(private val context: Context) {
         if(!folder.busy) {
             val snapshot = Triple(folder.config, folder.files, folder.values)
             if (folder.error != null || snapshot != lastFolderSnapshot) acknowledge(folder.error ?: folder.status)
-            lastFolderSnapshot = snapshot; if(shareSettings && sharedSettingsRoot != sharedRoot) loadSharedSettings(automaticLoad = true) }
+            lastFolderSnapshot = snapshot; if(storageError == null && sharedSettingsRoot != sharedRoot) loadSharedSettings() }
         if (folder.blocked) {
             reactive.reset(); handler.removeCallbacks(reactivePoll)
             handler.removeCallbacks(endTimer); scheduled = null; preview = Choice(null)
@@ -971,7 +942,7 @@ class AimpController(private val context: Context) {
     fun reloadSharedWeights() {
         if (scanning) return
         folder.reload()
-        loadSharedSettings(automaticLoad = true)
+        loadSharedSettings()
     }
     fun linkFile(track: Track, path: String?) { folder.link(track, path) }
     fun weightSource(track: Track): String {

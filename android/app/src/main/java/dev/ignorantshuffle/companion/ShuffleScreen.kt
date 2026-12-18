@@ -478,11 +478,11 @@ private fun ShufflePage(m: AimpController, chooseMusicFolder: () -> Unit, import
         }
         if (group == "Music folders") item {
             Section("Shared settings") {
-                Toggle("Share settings between devices", "Off by default. Sync the settings file with your music. Rules and learning options are saved to the shared file automatically. Appearance, permissions and playback controls are saved on this device.", m.shareSettings, onChange = m::changeSharedSettings)
+                Toggle("Use latest settings across devices", "Off uses this device's shuffle rules and learning options. Each edit is saved in this device's file. Sync the first music root to share those edits.", m.shareSettings, onChange = m::changeSharedSettings)
                 Text(m.sharedSettingsStatus, style = MaterialTheme.typography.bodySmall)
                 Row {
-                    TextButton(onClick = m::reloadSharedSettings, enabled = m.shareSettings) { Text("Reload shared") }
-                    TextButton(onClick = m::publishSharedSettings, enabled = m.shareSettings) { Text("Publish current settings") }
+                    TextButton(onClick = m::reloadSharedSettings, enabled = m.folder.active) { Text("Reload settings") }
+                    TextButton(onClick = m::publishSharedSettings, enabled = m.folder.active) { Text("Publish this device's settings") }
                 }
             }
         }
@@ -515,7 +515,7 @@ private fun ShufflePage(m: AimpController, chooseMusicFolder: () -> Unit, import
         if (group == "Music folders") item {
             Section("Music-folder weights") {
                 Text("Each song has its own weight: 10 gives twice the chance of 5 when both are eligible; 0 excludes a song.")
-                Text("For Music/Artist/Song.flac, add Music. Each separate music root stores its song weights in ${PortableWeights.FILENAME}.", style = MaterialTheme.typography.bodySmall)
+                Text("For Music/Artist/Song.flac, add Music. Each device saves weight edits in its own file in that root. The latest edit for each song wins.", style = MaterialTheme.typography.bodySmall)
                 Text(m.folder.status, style = MaterialTheme.typography.bodySmall)
                 m.folder.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 val enabled = !m.folder.busy && !m.pending

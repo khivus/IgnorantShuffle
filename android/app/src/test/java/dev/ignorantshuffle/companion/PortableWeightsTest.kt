@@ -224,13 +224,13 @@ class PortableWeightsTest {
         val roots = listOf("a", "b").associateWith { Documents().apply { initial("1\tSong.mp3\n") } }
         val files = roots.keys.map { LibraryFile("Song.mp3", it, "Song", "", it) }
         roots.getValue("b").corruptWrite = true
-        assertTrue(runCatching { editCopies(files, 10.0, roots::getValue) }.isFailure)
-        roots.values.forEach { assertEquals(1.0, SharedWeightFile.read(it)["Song.mp3"]) }
+        assertTrue(runCatching { editCopies(files, 10.0, "phone", roots::getValue) }.isFailure)
+        roots.values.forEach { assertEquals(1.0, DeviceValues.effective(DeviceValues.read(it,"weights"))["Song.mp3"]) }
         roots.getValue("b").corruptWrite = false
-        editCopies(files, 10.0, roots::getValue)
-        roots.values.forEach { assertEquals(10.0, SharedWeightFile.read(it)["Song.mp3"]) }
-        editCopies(files, null, roots::getValue)
-        roots.values.forEach { assertTrue(SharedWeightFile.read(it).isEmpty()) }
+        editCopies(files, 10.0, "phone", roots::getValue)
+        roots.values.forEach { assertEquals(10.0, DeviceValues.effective(DeviceValues.read(it,"weights"))["Song.mp3"]) }
+        editCopies(files, null, "phone", roots::getValue)
+        roots.values.forEach { assertTrue(DeviceValues.effective(DeviceValues.read(it,"weights")).isEmpty()) }
     }
 
     private class Documents : WeightDocuments {
@@ -292,6 +292,37 @@ class PortableWeightsTest {
             assertEquals(SavedAdjustments.Generation(1, "windows"), result.generation)
             assertEquals(0.0, result.combined, 0.0)
         }
+    }
+
+    @Test fun mixedDeviceFilesApplyBaseWeightSettingsAndAdjustmentsTogether() {
+        val docs = Documents()
+        val names = listOf("settings", "weights", "adjustments").flatMap { kind ->
+            listOf("android-phone", "windows-pc").map { "IgnorantShuffle.$kind.$it.tsv" }
+        }
+        names.forEach { name ->
+            val text = requireNotNull(javaClass.classLoader?.getResource("device-sync/$name")).readText()
+            docs.write(docs.create(name), text)
+        }
+        val defaults = PortableSettings(Settings(), false, 1.0, SmartWeightOptions())
+        val rules = PortableSettings.decode(PortableWeights.write(defaults.values() +
+            DeviceValues.effective(DeviceValues.read(docs,"settings"))))
+        val weight = DeviceValues.effective(DeviceValues.read(docs,"weights"))
+        val path = "Album/Song.flac"
+        val base = weight[path] ?: rules.rules.defaultWeight
+        val adjustment = SavedAdjustments.read(docs,"android-phone").getValue(path).combined
+        assertEquals(8, rules.rules.cooldown)
+        assertEquals(2.0, rules.rules.minimumWeight, 0.0)
+        assertEquals(3.0, weight.getValue("Album/Tie.flac"), 0.0)
+        assertEquals(0.0, weight.getValue("Album/Excluded.flac"), 0.0)
+        assertEquals(12.0, weight.getValue("Album/Other.flac"), 0.0)
+        assertEquals(6.3, base * (1 + adjustment), 1e-12)
+        val old = DeviceValues.read(docs, "weights")
+        val peer = requireNotNull(docs.find("IgnorantShuffle.weights.windows-pc.tsv")).let(docs::read)
+        DeviceValues.publish(docs,"weights","android-phone",DeviceValues.weightChanges(old,mapOf(path to 10.0)))
+        SavedAdjustments.edit(docs,"android-phone",path,0.0,SavedAdjustments.Edit.ResetAll,.15)
+        assertEquals(10.0, DeviceValues.effective(DeviceValues.read(docs,"weights")).getValue(path), 0.0)
+        assertEquals(0.0, SavedAdjustments.read(docs,"windows-pc").getValue(path).combined, 0.0)
+        assertEquals(peer, requireNotNull(docs.find("IgnorantShuffle.weights.windows-pc.tsv")).let(docs::read))
     }
     @Test fun editRereadsFileAndPreservesOtherDevicesValuesIncludingZero() {
         val docs = Documents(); docs.initial("0\tExcluded.mp3\n7\tOther.mp3\n")

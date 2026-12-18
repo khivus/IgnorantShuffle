@@ -5,16 +5,14 @@ import org.junit.Test
 
 class PortableSettingsTest {
     private fun fixture() = requireNotNull(javaClass.classLoader!!.getResource("portable-settings.tsv")).readText()
-    @Test fun remoteMinimumSurvivesAnUnrelatedPendingAndroidEdit() {
-        val remote = PortableWeights.parse(fixture()).toMutableMap()
-        remote["minimum"] = 2.5
-        PortableSettings.applyPatch(remote, mapOf("base/cooldown" to 12.0, "cooldown" to 8.0))
-        assertEquals(2.5, remote.getValue("minimum"), 0.0)
-        assertEquals(8.0, remote.getValue("cooldown"), 0.0)
-        assertThrows(IllegalStateException::class.java) {
-            PortableSettings.applyPatch(remote, mapOf("base/minimum" to 0.5, "minimum" to 1.0))
-        }
-        assertEquals(2.5, remote.getValue("minimum"), 0.0)
+    @Test fun timestampsArePerKeyAndAdvancePastObservedValues() {
+        val local = mutableMapOf<String, DeviceValues.Record>()
+        val peer = mapOf("minimum" to DeviceValues.Record(300,"windows",2.5))
+        DeviceValues.stamp(local, peer, "cooldown", 8.0, 100)
+        DeviceValues.stamp(local, peer, "minimum", 1.0, 100)
+        assertEquals(100L, local.getValue("cooldown").time)
+        assertEquals(301L, local.getValue("minimum").time)
+        assertEquals(local, DeviceValues.decode(DeviceValues.encode(local), ""))
     }
 
     @Test fun sharedWindowsFixtureAndRoundTrip() {

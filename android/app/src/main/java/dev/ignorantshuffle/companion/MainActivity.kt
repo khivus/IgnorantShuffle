@@ -110,7 +110,7 @@ class MainActivity : ComponentActivity() {
             ShuffleTheme(monitor.preferences, window) { Surface(Modifier.fillMaxSize()) {
                 ShuffleScreen(monitor, ::openSettings, ::openAimp, ::copySummary,
                     { exportKind = "log"; export.launch(LogExport.filename()) },
-                    { exportKind = "weights"; export.launch(PortableWeights.FILENAME) },
+                    { exportKind = "weights"; export.launch("IgnorantShuffle-weights-export.tsv") },
                     { import.launch(arrayOf("text/*", "application/octet-stream")) }, ::requestNotifications, ::chooseMusicFolder,
                     batteryExempt, ::openBatterySettings, aimpInstalled, ::getAimp, updates,
                     { format -> exportKind = format; export.launch("ignorant-shuffle-statistics.$format") }, updates::prepareInstall, ::openUpdateRelease)

@@ -10,15 +10,11 @@ Windows keeps playback controls and quick weights in the player. Its footer has 
 
 ## Shared settings
 
-Sharing is disabled by default **independently on each device**. Enable it in Music folders. The common UTF-8 file is `IgnorantShuffle.settings.tsv`. Sync this file with the music folder using the same external sync arrangement as weights and statistics; the app does not transfer files between devices itself.
-
-The file carries default weight, minimum eligible weight, cooldown, finite-pass mode, listening balance and its strength, smart-learning mode, strength, limit and signal toggles. Appearance, Android timing and permissions, automatic playback, Windows attachment, update sources and collection permissions remain device preferences. The opt-in itself never travels in the shared file.
-
-Windows uses the first configured music root. Android uses the folder selected for import/export. Choose corresponding roots. Android imports shared settings on foreground/startup; Windows imports them on startup and when sharing is enabled. Opening Windows Settings only displays current values. Use **Reload shared** to adopt synced changes while Windows remains open. Use **Publish current settings** after changing local rules or learning options. Publishing refuses a file changed since the last reload and preserves a backup. Disabling sharing keeps the current values locally and stops subsequent shared imports.
+The **Use latest settings across devices** switch is off by default. Off applies this device's settings. On applies the latest edit for each portable rule. Both modes save local edits to this device's file in the first configured music root. See [settings and music-folder sync](shared-music-folder.md#settings-and-smart-adjustments).
 
 ## Agent checks
 
-Automated verification covers Android compilation, 205 passing JVM tests, lint, APK signing and compilation of the device navigation test APK; Windows x64 and x86 builds and eight native suites per architecture; a common settings fixture consumed on both platforms; malformed settings; opt-in behavior; conflict rejection; backup creation; embedded page ownership, reuse and teardown; and existing selection, cooldown, finite-pass, weight-storage, statistics and update contracts. See the chat for final results. Automated native tests use fixture players, not a running AIMP installation.
+The original navigation verification covered Android compilation, 205 passing JVM tests, lint, APK signing and compilation of the device navigation test APK; Windows x64 and x86 builds and eight native suites per architecture; a common settings fixture consumed on both platforms; malformed settings; opt-in behavior; conflict rejection; backup creation; embedded page ownership, reuse and teardown; and existing selection, cooldown, finite-pass, weight-storage, statistics and update contracts. See the chat for final results. Automated native tests use fixture players, not a running AIMP installation.
 
 ## User testing still required
 
@@ -29,10 +25,9 @@ Automated verification covers Android compilation, 205 passing JVM tests, lint, 
 - Other Android actions: save weights and shuffle rules, change theme/notifications, link a file, reload/reindex a folder, import/export weights, copy/export logs, pause collection, export statistics and clear disposable statistics. Expect inline state changes or brief feedback, including a visible failure message when access is unavailable. Test notification Next/Previous toggles after these changes.
 - Windows player: check quick weights, exclusion, shuffle/finite/attachment/pin toggles, next-choice details, cooldown warning and reroll. Open Settings while music plays and verify the player remains usable.
 - Windows Settings: visit every left category, resize the window, use Tab/Shift+Tab/Enter/Escape, close and reopen it. Check labels, focus and selected category at your display scaling. No old weights/statistics/update popup should appear. Resize, minimize/restore, cover/uncover the window and switch categories repeatedly; sidebar and page buttons must remain painted and clickable. Track selection, sorting, bulk/custom weights, folder import/export, learning options, logs and update controls must work in their embedded views.
-- Sharing off: start both apps with sharing disabled and an existing shared file. Local settings must remain unchanged, and actions must not create or update the shared file.
-- Windows to Android: enable sharing on both, set distinctive default/minimum/cooldown/finite and learning values on Windows, publish and sync the file. Reload on Android; values must match and affect the next selection. Repeat in the other direction. Existing base weights and statistics must remain intact.
-- Shared conflict/recovery: reload on both devices, publish a change from one, sync, then try publishing from the other without reloading. Expect rejection. Reload and retry. With disposable copies, try an invalid field or unsupported version; current settings must be preserved and an error displayed. Restore a valid file and confirm reload works.
-- Sharing lifecycle: disable sharing, sync another change and reopen the apps. Values must stay local. Re-enable and reload to adopt the file. Check restart persistence, revoked Android folder permission, unavailable Windows root, and changing the selected/first music root.
+- Settings source. Change a rule on each device while using local settings. After sync, each device keeps its own values. Enable the latest-settings switch and verify both devices adopt the winning edit for each rule. Toggle it off and reopen the app to verify that the local values return.
+- Offline merge. Change different rules and different track weights on both devices, and then change the same rule and track at different times. After sync and reload, check that unrelated edits survive and the later edit wins for the shared rule and track.
+- Settings recovery. With disposable files, try an invalid field or unavailable root. Check that the error is visible and the last usable settings remain applied. Restore the valid file and reload.
 
 Live AIMP playback, touch/TalkBack interaction, cross-device file sync, installer interaction and visual checks at the user's display scaling require manual verification.
 
@@ -46,7 +41,7 @@ Live AIMP playback, touch/TalkBack interaction, cross-device file sync, installe
 
 ## Windows settings value checks
 
-- With sharing enabled and an older shared file present, change minimum weight to 6 and enable Play playlist once locally. Close and reopen Settings, then visit every category. Both values and active playback mode must stay unchanged. Reload shared explicitly to adopt the file.
+- With combined mode enabled and older settings present, change minimum weight to 6 and enable Play playlist once. Close and reopen Settings, then visit every category. Both newer values and the active playback mode should remain in effect.
 - Reopen Shuffle rules after edits from the monitor; verify default/minimum weights, cooldown and finite mode show current values. Finite mode disables cooldown editing without clearing the stored cooldown.
 - Revisit Music folders and About and updates after changing saved values. Roots, sharing, update source, automatic checks and interval must reflect current settings. Unsaved field edits are discarded when revisiting a page.
 - Load custom shared learning strengths/limits between the preset values. The Learning page must show Custom values; applying without edits must preserve them exactly. Collection and all learning signal switches must survive category changes and reopening.

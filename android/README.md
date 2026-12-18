@@ -211,18 +211,18 @@ See [update behavior, release requirements and phone checks](../docs/android-upd
 
 ## Music-root weights files
 
-Weights are saved only in `IgnorantShuffle.weights.tsv` in each selected music
-root. Add one or several roots in **Music folders > Music-folder weights**. For
-`Music/Artist/Song.flac`, choose `Music`. Each root keeps a separate file.
+Each device saves weight edits in its own file in each selected music root.
+The newest edit to a song sets its weight. Add roots in **Music folders >
+Music-folder weights**. For `Music/Artist/Song.flac`, choose `Music`.
 Android matches real files by URI or unique title/artist; ambiguous entries need
 **Playlist > tap a track > Link music file** before saving individual weights. Unmatched songs
 use the default. No new private weights are saved; old private files are retained
-but ignored. **Use default weight** removes an explicit song entry.
+but ignored. **Use default weight** records a reset for the song.
 
 Use **Music folders > Music-folder weights > Import weights / Export weights**. With
 several roots, select the source/destination using the radio choices above these
 buttons. With one root, its name is displayed directly. Import replaces that
-root's complete weights file; Export copies it unchanged. Reload after copying/syncing from your
+root's effective weights. Export saves the combined weights in a regular TSV. Reload after syncing from your
 PC. Reindex after changing the music library. **Remove music root** asks for
 confirmation; Cancel retains its assignment and index. Confirming removal keeps
 the music and weights files, but adding that root again requires indexing. See the

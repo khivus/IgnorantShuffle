@@ -7,6 +7,7 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <tuple>
 #ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -60,8 +61,8 @@ void replace_copy(const std::filesystem::path& source, const std::filesystem::pa
     } catch (...) { std::error_code ignored; std::filesystem::remove(temporary, ignored); throw; }
 }
 }
-void WeightStorage::configure(const std::vector<std::filesystem::path>& roots,const std::string& filename) {
-    WeightStorage next;next.filename_=filename;
+void WeightStorage::configure(const std::vector<std::filesystem::path>& roots,const std::string& filename,const std::string& origin) {
+    WeightStorage next;next.filename_=filename;next.origin_=origin;
     for (const auto& root : roots) {
         if (!root.is_absolute() || !std::filesystem::is_directory(root))
             throw std::runtime_error("Choose existing absolute music-root folders.");
@@ -70,8 +71,8 @@ void WeightStorage::configure(const std::vector<std::filesystem::path>& roots,co
             if (within(normalized, other) || within(other, normalized))
                 throw std::runtime_error("Music roots must be separate folders, without overlapping trees.");
         next.roots_.push_back(normalized);
-        next.file(normalized / next.filename_);
     }
+    next.reload();
     *this = std::move(next);
 }
 static Weights read_weights(const std::filesystem::path& path) {
@@ -84,6 +85,17 @@ static Weights read_weights(const std::filesystem::path& path) {
     return weights;
 }
 Weights WeightStorage::read_current(const std::filesystem::path& path) const { return read_weights(path); }
+void WeightStorage::reload() {
+    std::map<std::filesystem::path, Weights> next;
+    for (const auto& root : roots_) {
+        const auto path = root / filename_;
+        if (origin_.empty()) next.emplace(path, read_current(path));
+        else for (const auto& [key, record] : read_device_values(root, "weights"))
+            if (record.value) next[path].set(key, *record.value);
+        next.try_emplace(path);
+    }
+    files_ = std::move(next);
+}
 Weights& WeightStorage::file(const std::filesystem::path& path) {
     const auto cached = files_.find(path);
     if (cached != files_.end()) return cached->second;
@@ -109,6 +121,17 @@ void WeightStorage::set_many(const std::vector<std::string>& tracks, double weig
     set_values(values);
 }
 void WeightStorage::set_values(const std::map<std::string,double>& values,bool only_missing) {
+    if (!origin_.empty()) {
+        std::map<std::filesystem::path, std::map<std::string,std::optional<double>>> updates;
+        for (const auto& [track, weight] : values) {
+            const auto path = target(track);
+            if (!path) throw std::runtime_error("Add the music root before editing weights.");
+            const auto key = key_for(*path, track);
+            if (!only_missing || !file(*path).entries().count(key)) updates[path->parent_path()][key] = weight;
+        }
+        edit_device_weights(updates);
+        return;
+    }
     std::map<std::filesystem::path, std::map<std::string,double>> grouped;
     for (const auto& [track,weight] : values) {
         if (!std::isfinite(weight) || weight < 0) throw std::runtime_error("Weight must be finite and nonnegative.");
@@ -136,6 +159,16 @@ void WeightStorage::set_values(const std::map<std::string,double>& values,bool o
     }
 }
 void WeightStorage::clear_many(const std::vector<std::string>& tracks) {
+    if (!origin_.empty()) {
+        std::map<std::filesystem::path, std::map<std::string,std::optional<double>>> updates;
+        for (const auto& track : tracks) {
+            const auto path = target(track);
+            if (!path) throw std::runtime_error("Add the music root before editing weights.");
+            updates[path->parent_path()][key_for(*path, track)] = std::nullopt;
+        }
+        edit_device_weights(updates);
+        return;
+    }
     std::map<std::filesystem::path, std::vector<std::string>> grouped;
     for (const auto& track : tracks) {
         const auto path = target(track);
@@ -153,6 +186,26 @@ void WeightStorage::clear_many(const std::vector<std::string>& tracks) {
 void WeightStorage::transfer(const std::filesystem::path& root, const std::filesystem::path& external, bool exporting) {
     if (std::find(roots_.begin(), roots_.end(), root) == roots_.end()) throw std::runtime_error("Select a configured music root.");
     const auto canonical = root / filename_;
+    if (!origin_.empty()) {
+        reload();
+        if (exporting) {
+            const auto name = external.filename().u8string();
+            const std::string prefix = "IgnorantShuffle.";
+            if (same_part(external.extension(), ".tsv") &&
+                same_part(std::filesystem::u8path(name.substr(0, prefix.size())), prefix))
+                throw std::runtime_error("Choose an export filename separate from the music-folder data files.");
+            file(canonical).save(external);
+        }
+        else {
+            if (!std::filesystem::is_regular_file(external)) throw std::runtime_error("Cannot open import file.");
+            const auto imported = read_weights(external);
+            std::map<std::string,std::optional<double>> edits;
+            for (const auto& [key, value] : file(canonical).entries()) edits[key] = std::nullopt;
+            for (const auto& [key, value] : imported.entries()) edits[key] = value;
+            edit_device_weights({{root, std::move(edits)}});
+        }
+        return;
+    }
     if (exporting) {
         auto checked = read_current(canonical);
         if (!std::filesystem::exists(canonical)) checked.save(canonical);
@@ -173,6 +226,16 @@ const std::string legacy_adjustments = adjustment_prefix + "tsv";
 bool valid_origin(const std::string& origin) {
     return !origin.empty() && origin.size() <= 128 &&
         origin.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") == std::string::npos;
+}
+std::string value_prefix(const std::string& kind) { return "IgnorantShuffle." + kind + "."; }
+bool newer(const TimedValue& a, const TimedValue& b) {
+    return std::tie(a.time, a.origin) > std::tie(b.time, b.origin);
+}
+void merge_timed(TimedValues& target, const TimedValues& incoming) {
+    for (const auto& [key, record] : incoming) {
+        auto [it, added] = target.try_emplace(key, record);
+        if (!added && newer(record, it->second)) it->second = record;
+    }
 }
 
 std::string adjustment_filename(const std::string& origin) {
@@ -243,6 +306,87 @@ AdjustmentFiles read_adjustments(const std::filesystem::path& root, const std::s
     result.own = read_contributions(root / adjustment_filename(origin));
     return result;
 }
+}
+
+TimedValues decode_timed_values(const Weights& file, const std::string& origin) {
+    TimedValues result;
+    for (const auto& [key, value] : file.entries()) {
+        const auto slash = key.find('/');
+        if (slash == std::string::npos || slash + 3 >= key.size() || key[slash+2] != '/' ||
+            (key[slash+1] != 's' && key[slash+1] != 'd') || (key[slash+1] == 'd' && value != 0))
+            throw std::runtime_error("Invalid device value row: " + key);
+        std::int64_t time = 0;
+        const auto parsed = std::from_chars(key.data(), key.data() + slash, time);
+        if (parsed.ec != std::errc{} || parsed.ptr != key.data() + slash || time < 0 ||
+            key.compare(0, slash, std::to_string(time)) ||
+            !result.emplace(key.substr(slash+3), TimedValue{time, origin,
+                key[slash+1]=='s' ? std::optional<double>(value) : std::nullopt}).second)
+            throw std::runtime_error("Invalid or duplicate device value row: " + key);
+    }
+    return result;
+}
+
+Weights encode_timed_values(const TimedValues& values) {
+    Weights output;
+    for (const auto& [key, record] : values)
+        output.set(std::to_string(record.time) + (record.value ? "/s/" : "/d/") + key, record.value.value_or(0));
+    return output;
+}
+
+TimedValues read_device_values(const std::filesystem::path& root, const std::string& kind) {
+    const auto prefix = value_prefix(kind);
+    TimedValues result;
+    const auto legacy = read_weights(root / (prefix + "tsv"));
+    for (const auto& [key, value] : legacy.entries()) result[key] = {0, "", value};
+    for (const auto& entry : std::filesystem::directory_iterator(root)) {
+        const auto name = entry.path().filename().u8string();
+        if (name.size() <= prefix.size()+4 || name.compare(0,prefix.size(),prefix) ||
+            name.compare(name.size()-4,4,".tsv") || !entry.is_regular_file()) continue;
+        const auto origin = name.substr(prefix.size(),name.size()-prefix.size()-4);
+        if (valid_origin(origin)) merge_timed(result, decode_timed_values(read_weights(entry.path()), origin));
+    }
+    return result;
+}
+
+void publish_device_values(const std::filesystem::path& root, const std::string& kind,
+    const std::string& origin, const TimedValues& values) {
+    if (!valid_origin(origin)) throw std::invalid_argument("Invalid device identity");
+    if (values.empty()) return;
+    const auto file = root / (value_prefix(kind) + origin + ".tsv");
+    const auto before = read_weights(file);
+    auto latest = decode_timed_values(before, origin);
+    merge_timed(latest, values);
+    const auto after = encode_timed_values(latest);
+    if (after.entries() != before.entries()) after.save(file);
+}
+
+void stamp_value(TimedValues& local, const TimedValues& observed, const std::string& key, std::optional<double> value) {
+    auto time = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    for (const auto* records : {&observed, static_cast<const TimedValues*>(&local)}) {
+        const auto found = records->find(key);
+        if (found != records->end()) {
+            if (found->second.time == std::numeric_limits<std::int64_t>::max()) throw std::runtime_error("Device timestamp exhausted");
+            time = std::max(time, found->second.time + 1);
+        }
+    }
+    local[key] = {time, "", value};
+}
+
+void WeightStorage::edit_device_weights(const std::map<std::filesystem::path, std::map<std::string,std::optional<double>>>& updates) {
+    std::map<std::filesystem::path, TimedValues> batches;
+    for (const auto& [root, edits] : updates) {
+        const auto observed = read_device_values(root, "weights");
+        auto& pending = batches[root];
+        for (const auto& [key, value] : edits) {
+            if (value && (!std::isfinite(*value) || *value < 0)) throw std::runtime_error("Invalid weight");
+            const auto old = observed.find(key);
+            if (old == observed.end() || old->second.value != value) stamp_value(pending, observed, key, value);
+        }
+    }
+    try { for (const auto& [root, batch] : batches) publish_device_values(root, "weights", origin_, batch); }
+    catch (...) { try { reload(); } catch (...) {} throw; }
+    reload();
 }
 
 void AdjustmentStorage::configure(const std::vector<std::filesystem::path>& roots, const std::string& origin) {

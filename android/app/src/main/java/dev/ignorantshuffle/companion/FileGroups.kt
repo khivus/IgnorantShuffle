@@ -61,24 +61,24 @@ class FileGroups(files: List<LibraryFile>, private val config: FolderConfig) {
     }
 }
 
-internal fun editCopies(files: List<LibraryFile>, weight: Double?, documents: (String) -> WeightDocuments):
+internal fun editCopies(files: List<LibraryFile>, weight: Double?, origin: String, documents: (String) -> WeightDocuments):
     Map<String, Map<String, Double>> {
     val roots = files.groupBy { it.root }
     val stores = roots.keys.associateWith(documents)
-    val before = stores.mapValues { SharedWeightFile.read(it.value) }
+    val before = stores.mapValues { SharedWeightFile.read(DeviceValues.ownDocuments(it.value, "weights", origin)) }
+    val updates = stores.mapValues { (root, docs) ->
+        DeviceValues.weightChanges(DeviceValues.read(docs, "weights"), roots.getValue(root).associate { it.path to weight })
+    }
     val saved = mutableMapOf<String, Map<String, Double>>()
     try {
-        for ((root, members) in roots) {
-            saved[root] = SharedWeightFile.edit(stores.getValue(root)) { values ->
-                check(values == before[root]) { "Weights changed during editing. Reload and retry." }
-                members.forEach { if (weight == null) values.remove(it.path) else values[it.path] = weight }
-            }
+        for ((root, edits) in updates) {
+            if (edits.isNotEmpty()) saved[root] = DeviceValues.publish(stores.getValue(root), "weights", origin, edits)
         }
     } catch (failure: Exception) {
         // Separate SAF providers cannot commit atomically. Never undo someone else's edit.
         for ((root, expected) in saved) {
             try {
-                SharedWeightFile.edit(stores.getValue(root)) {
+                SharedWeightFile.edit(DeviceValues.ownDocuments(stores.getValue(root), "weights", origin)) {
                     check(it == expected)
                     it.clear()
                     it.putAll(before.getValue(root))
@@ -88,5 +88,5 @@ internal fun editCopies(files: List<LibraryFile>, weight: Double?, documents: (S
         if (failure.suppressed.isNotEmpty()) error("Partial group update. Check weights in all music folders and reload.")
         throw failure
     }
-    return saved
+    return stores.mapValues { DeviceValues.effective(DeviceValues.read(it.value, "weights")) }
 }

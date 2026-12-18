@@ -2,17 +2,18 @@
 
 [Back to README](../README.md)
 
-## One file per music root
+## One weight file per device in each music root
 
-Track weights are saved **only** in `IgnorantShuffle.weights.tsv` inside each
-configured music root. There are no private app/profile weights or folder/playlist
-override layers. Each song has its own weight; a root is its save location.
+Track weight edits are saved in `IgnorantShuffle.weights.<device-id>.tsv` inside
+each configured music root. Each song uses the newest edit across all devices
+that have synced that root. The legacy `IgnorantShuffle.weights.tsv` is read as a
+baseline during the transition.
 
 For `D:\Music\Artist\Song.flac`, choose `D:\Music`. Its entry is
 `Artist/Song.flac`. Choose the corresponding `Music` root on Android. Relative
 paths let the file travel with its music when the drive or root name changes.
 
-Add multiple separate roots for separate libraries. Each has its own weights file,
+Add multiple separate roots for separate libraries. Each has its own device files,
 including when two libraries contain the same relative filename. Roots cannot
 overlap. A Windows bulk selection spanning roots saves into each root separately.
 Each file is replaced safely; a later failure reports how many root files saved.
@@ -97,14 +98,14 @@ Songs without a saved root-file entry use **Default weight**, initially **5**.
 Windows URLs and tracks outside configured roots also use that default; their
 individual weights cannot be saved until a local music root is configured.
 Android requires a file link before saving an individual weight. **Use default**
-removes that song's saved entry. Choose **Reload weights** after external changes
+records a reset for that song, superseding older custom weights. Choose **Reload weights** after external changes
 or **Reindex files** on Android after adding or retagging music.
 
 **Minimum weight** starts at **1** and must be finite and greater than zero.
 Weights at or above it are eligible; lower values are excluded. Default weight
 can be any finite nonnegative value. Both settings, along with cooldown and
-finite mode, are device settings, separate from the music-root file. Changing
-them never materializes default entries in that file.
+finite mode, can use this device's values or the latest synced values. Changing
+them never creates per-song weight entries.
 
 Unreadable or malformed weights stop weighted selection with a visible error.
 Restore folder access or repair the file and reload. A missing canonical file
@@ -113,17 +114,15 @@ silently lost. Removing a root from the app keeps its files intact. Android asks
 first; Cancel preserves its assignment and index. Adding a removed root again
 requires indexing.
 
-## Import and export copy the file
+## Import and export the effective weights
 
 On Windows, choose the **import/export music root**, then Import or Export.
 On Android, use **Import weights** and **Export weights** beside the root controls
 in **Music folders > Music-folder weights**. Radio choices select the transfer root when
-several are configured; a single root is displayed as a plain folder name. Import **replaces**
-that root's complete file with the selected valid TSV. Omitted entries are removed.
-Export copies the current file exactly, including comments, numeric formatting,
-UTF-8 BOM and line endings. It adds no defaults or entries from the playlist.
-Copying `IgnorantShuffle.weights.tsv` with a file manager does the same thing;
-reload afterwards. Other music roots remain independent.
+several are configured; a single root is displayed as a plain folder name. Import
+replaces that root's effective weights using the selected valid TSV. Omitted
+entries are reset to the default. Export writes the effective explicit values.
+It adds no defaults or entries from the playlist. Other roots remain independent.
 
 The file contains a nonnegative finite weight, a **tab**, and a root-relative track
 path per line. Zero, fractions and weights above ten are supported. Blank lines

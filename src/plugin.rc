@@ -40,7 +40,7 @@ STYLE DS_SETFONT | DS_CONTROL | WS_POPUP | WS_CLIPCHILDREN
 CAPTION "IgnorantShuffle - Weight storage"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT "Weights are saved only in IgnorantShuffle.weights.tsv in each music root. For D:\\Music\\Artist\\Song.flac, add D:\\Music.", -1, 10, 8, 330, 24
+    LTEXT "Each device saves its own weight edits in the music root. The latest edit for each song wins. For D:\\Music\\Artist\\Song.flac, add D:\\Music.", -1, 10, 8, 330, 24
     LTEXT "Music roots (one folder per line; separate libraries use separate files):", -1, 10, 36, 330, 12
     EDITTEXT IDC_MUSIC_FOLDER, 10, 52, 264, 42, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_TABSTOP
     PUSHBUTTON "Add...", IDC_BROWSE_MUSIC, 282, 52, 58, 16
@@ -50,11 +50,11 @@ BEGIN
     COMBOBOX IDC_TRANSFER_ROOT, 10, 190, 330, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     PUSHBUTTON "Import...", IDC_IMPORT, 10, 210, 76, 16
     PUSHBUTTON "Export...", IDC_EXPORT, 94, 210, 76, 16
-    LTEXT "Import replaces this root's file. Export copies it unchanged. Sync the file together with its music subfolders to share weights with Android.", -1, 10, 232, 330, 22
-    CONTROL "Share settings between devices (off by default)", IDC_SHARE_SETTINGS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 10, 264, 330, 16
-    LTEXT "Shares shuffle rules and learning options using the first music root. Sync IgnorantShuffle.settings.tsv with your music. Device preferences stay local.", -1, 10, 285, 330, 24
-    PUSHBUTTON "Reload shared", IDC_RELOAD_SETTINGS, 10, 316, 115, 18
-    PUSHBUTTON "Publish current settings", IDC_PUBLISH_SETTINGS, 136, 316, 160, 18
+    LTEXT "Import replaces the effective weights for this root. Export saves the combined weights. Sync the music folder to share weight edits.", -1, 10, 232, 330, 22
+    CONTROL "Use latest settings across devices", IDC_SHARE_SETTINGS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 10, 264, 330, 16
+    LTEXT "Off uses this device's shuffle rules and learning options. Edits are saved to this device's settings file in the first music root.", -1, 10, 285, 330, 24
+    PUSHBUTTON "Reload settings", IDC_RELOAD_SETTINGS, 10, 316, 115, 18
+    PUSHBUTTON "Publish this device's settings", IDC_PUBLISH_SETTINGS, 136, 316, 160, 18
 END
 IDD_MONITOR DIALOGEX 0, 0, 260, 230
 STYLE DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_VSCROLL
