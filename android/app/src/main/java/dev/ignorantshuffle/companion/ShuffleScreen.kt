@@ -561,7 +561,7 @@ private fun ShufflePage(m: AimpController, chooseMusicFolder: () -> Unit, import
                         TextButton(onClick = { m.folder.reload(true) }, enabled = enabled, modifier = Modifier.weight(1f).fillMaxHeight()) { Text("Reindex files") }
                     }
                 }
-                Text("Edit song weights in Playlist. Link unresolved songs to their files first. Reload weights after syncing the file from another device; reindex after adding or retagging music.", style = MaterialTheme.typography.bodySmall)
+                Text("Edit song weights in Playlist. Link unresolved songs to their files first. Reload weights and smart adjustments after syncing music folders. Reindex after adding or retagging music.", style = MaterialTheme.typography.bodySmall)
             }
         }
         if (group == "Playback") item {
@@ -889,7 +889,9 @@ private fun Toggle(title: String, detail: String, checked: Boolean, enabled: Boo
 @Composable
 private fun WeightDialog(m: AimpController, track: Track, close: () -> Unit) {
     var text by remember(track.key) { mutableStateOf(m.weight(track).toString()) }
-    var adjustment by remember(track.key) { mutableStateOf(WeightPresentation.number(m.smartPoints(track))) }
+    val localPoints = m.localSmartPoints(track)
+    var adjustment by remember(track.key, localPoints) { mutableStateOf(WeightPresentation.number(localPoints)) }
+    var confirmReset by remember(track.key) { mutableStateOf(false) }
     var error by remember(track.key) { mutableStateOf<String?>(null) }
     val selected=text.toDoubleOrNull()
     val colors=MaterialTheme.colorScheme
@@ -930,15 +932,16 @@ private fun WeightDialog(m: AimpController, track: Track, close: () -> Unit) {
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),
                     supportingText={Text(error?:"Higher weights play more often. Minimum for shuffle: ${m.settings.minimumWeight}. Fractions and values above 10 are supported.")})
                 OutlinedTextField(adjustment,{adjustment=it;error=null},modifier=Modifier.fillMaxWidth(),
-                    label={Text("Smart adjustment (weight points)")},singleLine=true,
-                    supportingText={Text("Signed weight points, up to ±${WeightPresentation.number(m.weight(track)*m.preferences.smartWeights.limit)}. Example: base 7 plus 0.4 gives 7.4 before listening balance.")})
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    label={Text("This device's smart points")},singleLine=true,
+                    supportingText={Text("Device limit ±${WeightPresentation.number(m.weight(track)*m.preferences.smartWeights.limit)} points. Combined weight: ${m.weightSummary(track)}.")})
+                Column {
                     TextButton(onClick={
                         val v=adjustment.toDoubleOrNull()
                         if(v==null || !v.isFinite() || kotlin.math.abs(v)>m.weight(track)*m.preferences.smartWeights.limit+1e-9 || (m.weight(track)==0.0 && v!=0.0)) error="Enter weight points within this track’s smart limit"
                         else m.setSmartAdjustment(track,adjustment)
-                    }) {Text("Save adjustment")}
-                    TextButton(onClick={adjustment="0";m.setSmartAdjustment(track,"0")}) {Text("Reset smart to 0")}
+                    },enabled=path!=null && !m.folder.blocked) {Text("Save adjustment")}
+                    TextButton(onClick={m.resetSmartAdjustment(track,false)},enabled=path!=null && !m.folder.blocked) {Text("Reset this device")}
+                    TextButton(onClick={confirmReset=true},enabled=path!=null && !m.folder.blocked) {Text("Reset all devices")}
                 }
                 TextButton(onClick={
                     m.setWeight(track,"",inherit=true)
@@ -961,6 +964,13 @@ private fun WeightDialog(m: AimpController, track: Track, close: () -> Unit) {
                 else {m.setWeight(track,text);if(m.folder.busy || m.weights[track.key]==value)close() else error=m.result}
             }) {Text("Save weight")}
         },dismissButton={TextButton(onClick=close) {Text("Cancel")}})
+    if(confirmReset) AlertDialog(
+        onDismissRequest={confirmReset=false},
+        title={Text("Reset smart adjustment on all devices?")},
+        text={Text("Sync the music folder on every device before resetting. The reset will reach the other devices through music-folder sync.")},
+        confirmButton={TextButton(onClick={confirmReset=false;m.resetSmartAdjustment(track,true)}) {Text("Reset all devices")}},
+        dismissButton={TextButton(onClick={confirmReset=false}) {Text("Cancel")}}
+    )
 }
 
 @Composable

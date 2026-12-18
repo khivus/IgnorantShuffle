@@ -241,6 +241,7 @@ class PortableWeightsTest {
         var failRenames = emptySet<Int>()
         var corruptWrite = false
         var beforeRead: ((String) -> Unit)? = null
+        override fun names() = entries.values.map { it.name }
         override fun find(name: String) = entries.entries.singleOrNull { it.value.name == name }?.key
         override fun read(id: String): String { beforeRead?.invoke(id); return entries.getValue(id).text }
         override fun create(name: String) = "id-${++next}".also { entries[it] = Entry(name, "") }
@@ -255,18 +256,42 @@ class PortableWeightsTest {
         fun initial(text: String) { write(create(PortableWeights.FILENAME), text) }
         fun canonical() = find(PortableWeights.FILENAME)?.let(::read)
     }
-    @Test fun smartAdjustmentFileIsIndependentEditableAndExplicitlyResettable() {
-        val docs=Documents();docs.initial("5\tSong.flac\n")
-        val saved=SavedAdjustments.documents(docs)
-        SharedWeightFile.edit(saved) { it["Song.flac"]=0.98 }
-        assertEquals(0.98,SharedWeightFile.read(saved)["Song.flac"]!!,0.0)
-        assertEquals(5.0,SharedWeightFile.read(docs)["Song.flac"]!!,0.0)
-        SharedWeightFile.edit(saved) { it["Song.flac"]=1.0 }
-        val reset=SharedWeightFile.read(saved)["Song.flac"]!!-1
-        assertEquals(0.0,reset,0.0)
-        assertEquals(-0.02,SavedAdjustments.updated(reset,-0.02,0.15),0.0)
-        assertEquals(-0.15,SavedAdjustments.updated(-0.14,-0.02,0.15),0.0)
-        assertEquals("5\tSong.flac\n",docs.canonical())
+    @Test fun adjustmentShardsMergeAndResetWithoutWritingAnotherDevicesFile() {
+        val docs = Documents()
+        val path = "Artist/Song.flac"
+        docs.initial("5\t$path\n")
+        val legacy = docs.create(SavedAdjustments.FILENAME)
+        docs.write(legacy, "1.03\t$path\n")
+        val windowsName = "IgnorantShuffle.adjustments.windows-first.tsv"
+        val windows = docs.create(windowsName)
+        docs.write(windows, "0.98\t0/-/$path\n")
+        docs.write(docs.create("IgnorantShuffle.adjustments.windows-first.sync-conflict-20261218-123456-XXXXXXX.tsv"), "ignored")
+        val kind = SavedAdjustments.Edit.SetLocal
+        assertEquals(.05, SavedAdjustments.edit(docs, "phone", path, .04, kind, .15).getValue(path).combined, 1e-12)
+        assertEquals(.01, SavedAdjustments.edit(docs, "phone", path, 0.0, kind, .15).getValue(path).combined, 1e-12)
+        assertEquals(0.0, SavedAdjustments.edit(docs, "phone", path, 0.0, SavedAdjustments.Edit.ResetAll, .15).getValue(path).combined, 0.0)
+        assertEquals("0.98\t0/-/$path\n", docs.read(windows))
+        docs.write(windows, "1.10\t0/-/$path\n")
+        assertEquals(0.0, SavedAdjustments.read(docs, "windows-first").getValue(path).combined, 0.0)
+        val learned = SavedAdjustments.edit(docs, "windows-first", path, -.02, SavedAdjustments.Edit.Learn, .15)
+        assertEquals(-.02, learned.getValue(path).combined, 1e-12)
+        SavedAdjustments.edit(docs, "phone", path, -.15, kind, .15)
+        val localLearning = SavedAdjustments.edit(docs, "phone", path, .06, SavedAdjustments.Edit.Learn, .15)
+        assertEquals(-.11, localLearning.getValue(path).combined, 1e-12)
+        assertEquals("1.03\t$path\n", docs.read(legacy))
+        assertEquals("5\t$path\n", docs.canonical())
+    }
+
+    @Test fun competingResetsSelectTheSameGenerationOnEveryDevice() {
+        val docs = Documents()
+        val path = "Artist/Song.flac"
+        docs.write(docs.create("IgnorantShuffle.adjustments.phone.tsv"), "1.10\t1/phone/$path\n")
+        docs.write(docs.create("IgnorantShuffle.adjustments.windows.tsv"), "1\t1/windows/$path\n")
+        listOf("phone", "windows", "new-device").forEach { origin ->
+            val result = SavedAdjustments.read(docs, origin).getValue(path)
+            assertEquals(SavedAdjustments.Generation(1, "windows"), result.generation)
+            assertEquals(0.0, result.combined, 0.0)
+        }
     }
     @Test fun editRereadsFileAndPreservesOtherDevicesValuesIncludingZero() {
         val docs = Documents(); docs.initial("0\tExcluded.mp3\n7\tOther.mp3\n")

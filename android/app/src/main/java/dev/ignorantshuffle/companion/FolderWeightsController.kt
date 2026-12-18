@@ -15,12 +15,13 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
     private val handler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val store = MusicFolderStore(context)
+    private val origin = statisticsDeviceOrigin(context)
     private val identification = context.getSharedPreferences("identification", Context.MODE_PRIVATE)
     private var matcher = LibraryMatcher(emptyList())
     var config by mutableStateOf(FolderConfig()); private set
     var files by mutableStateOf(emptyList<LibraryFile>()); private set
     var values by mutableStateOf(emptyMap<String, Map<String, Double>>()); private set
-    var adjustments by mutableStateOf(emptyMap<String, Map<String, Double>>()); private set
+    private var adjustments by mutableStateOf(emptyMap<String, Map<String, SavedAdjustments.Value>>())
     var busy by mutableStateOf(true); private set
     var error by mutableStateOf<String?>(null); private set
     var status by mutableStateOf("Loading music folders"); private set
@@ -130,33 +131,19 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
             }
         }
     }
-    fun adjustment(track: Track): Double? = canonical(track).let { m -> m.path?.let { adjustments[m.root]?.get(it)?.minus(1.0) } }
-    fun seedAdjustments(scores: Map<Track,Double>) {
-        val candidates=scores.mapNotNull { (track,score) ->
-            val m=canonical(track);m.path?.let { Triple(m.root,it,score) }
-        }.filter { (root,path,_) -> adjustments[root]?.containsKey(path)!=true }
-        if(candidates.isEmpty())return
-        worker.execute {
-            try {
-                for((root,rows) in candidates.groupBy { it.first }) {
-                    val updated=SharedWeightFile.edit(SavedAdjustments.documents(store.documents(Uri.parse(root)))) { values ->
-                        rows.forEach { (_,path,score) -> if(!values.containsKey(path))values[path]=1+score }
-                    }
-                    handler.post { adjustments=adjustments+(root to updated);changed() }
-                }
-            } catch(e: Exception) { failed("Save current smart adjustments",e) }
-        }
-    }
-    fun editAdjustment(track: Track, value: Double?, fallback: Double, delta: Double = 0.0, limit: Double) {
+    fun adjustment(track: Track): SavedAdjustments.Value? = canonical(track).let { m -> m.path?.let { adjustments[m.root]?.get(it) } }
+    fun editAdjustment(track: Track, input: Double, mode: SavedAdjustments.Edit, limit: Double,
+        saved: (SavedAdjustments.Value, SavedAdjustments.Value?) -> Unit) {
         val match=canonical(track);val path=match.path ?: error("Link this track to a music file first")
         worker.execute {
             try {
-                val docs=SavedAdjustments.documents(store.documents(Uri.parse(match.root)))
-                val updated=SharedWeightFile.edit(docs) { entries ->
-                    val old=entries[path]?.minus(1.0) ?: fallback
-                    entries[path]=1.0+(value ?: SavedAdjustments.updated(old,delta,limit)).coerceIn(-limit,limit)
+                val updated=SavedAdjustments.edit(store.documents(Uri.parse(match.root)),origin,path,input,mode,limit)
+                handler.post {
+                    val before=adjustments[match.root]?.get(path)
+                    adjustments=adjustments+(match.root to updated)
+                    changed()
+                    saved(updated.getValue(path),before)
                 }
-                handler.post { adjustments=adjustments+(match.root to updated);changed() }
             } catch(e: Exception) { failed("Save smart adjustment",e) }
         }
     }
@@ -178,7 +165,9 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         val indexed = if (checked.isEmpty()) snapshot.files else snapshot.files.map { checked[it.id] ?: it }
         if (indexed != snapshot.files) store.save(snapshot.config, indexed)
         val nextMatcher = LibraryMatcher(indexed, snapshot.config)
-        val learned=snapshot.config.roots.associate { root -> root.uri to SharedWeightFile.read(SavedAdjustments.documents(store.documents(Uri.parse(root.uri)))) }
+        val learned=snapshot.config.roots.associate { root ->
+            root.uri to SavedAdjustments.read(store.documents(Uri.parse(root.uri)),origin)
+        }
         handler.post {
         adjustments=learned
         config = snapshot.config; files = indexed; values = snapshot.values

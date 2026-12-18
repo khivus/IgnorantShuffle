@@ -12,13 +12,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
+@Synchronized
+internal fun statisticsDeviceOrigin(context: Context): String {
+    val preferences = context.getSharedPreferences("statistics-device", Context.MODE_PRIVATE)
+    return preferences.getString("origin", null) ?: java.util.UUID.randomUUID().toString().also {
+        preferences.edit().putString("origin", it).apply()
+    }
+}
+
 /** Private pending/cache database; portable per-device ledgers live alongside music-root weights. */
 class StatisticsRepository(context: Context, private val onLearningNotice: (String,String,Double,Double,Double) -> Unit = { _,_,_,_,_ -> }, private val onSmartScores: (Map<String,Double>) -> Unit = {},
     private val onCounts: (Map<String, Long>) -> Unit) : AutoCloseable {
-    private val originPreferences=context.getSharedPreferences("statistics-device",Context.MODE_PRIVATE)
-    private val origin=originPreferences.getString("origin",null)?:java.util.UUID.randomUUID().toString().also {
-        originPreferences.edit().putString("origin",it).apply()
-    }
+    private val origin=statisticsDeviceOrigin(context)
     private val shared=SharedStatisticsStore(java.io.File(context.noBackupFilesDir,"statistics-cache"),origin)
     var sharedStatus by mutableStateOf("Choose music roots to save statistics alongside weights");private set
     fun configureRoots(roots: List<StatisticsRoot>,resolve: (String,String,String)->FileMatch) = execute {

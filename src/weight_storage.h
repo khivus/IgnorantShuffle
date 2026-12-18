@@ -22,4 +22,24 @@ public:
     void clear_many(const std::vector<std::string>& tracks);
     void transfer(const std::filesystem::path& root, const std::filesystem::path& external, bool exporting);
 };
+
+// Each installation owns one snapshot per root. A reset advances the track's
+// generation, so even late-arriving contributions from the old generation expire.
+class AdjustmentStorage {
+public:
+    struct Value {
+        std::pair<int, std::string> generation;
+        double combined = 0;
+        double local = 0;
+    };
+    using Values = std::map<std::string, Value>;
+    enum class Edit { SetLocal, Learn, ResetAll };
+    void configure(const std::vector<std::filesystem::path>& roots, const std::string& origin);
+    std::optional<Value> resolve(const std::string& track) const;
+    void edit(const std::map<std::string, double>& tracks, Edit mode, double limit);
+private:
+    std::string origin_;
+    std::map<std::filesystem::path, Values> roots_;
+    std::optional<std::filesystem::path> target(const std::string& track) const;
+};
 }

@@ -350,8 +350,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
     ignorant::LibraryStatistics statistics_;
     std::uint64_t session_rolls_ = 0;
     bool sum_device_rolls_ = true;
-    ignorant::WeightStorage adjustment_storage_;
-    double learning_score_before_=0;
+    ignorant::AdjustmentStorage adjustment_storage_;
     std::wstring learning_notice_;
     std::vector<std::string> learning_keys_;
     std::map<std::string,double> learning_before_;
@@ -524,10 +523,10 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
     void set_storage(const std::vector<std::filesystem::path>& roots) {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
         ignorant::WeightStorage next;
-        try { next.configure(roots); adjustment_storage_.configure(roots,"IgnorantShuffle.adjustments.tsv"); }
+        try { next.configure(roots); adjustment_storage_.configure(next.roots(),statistics_origin_); }
         catch (const std::exception& error) { storage_error_ = from_utf8(error.what()); request_monitor_update(); throw; }
         storage_ = std::move(next); music_folders_ = storage_.roots(); storage_error_.clear();
-        statistics_.configure(statistics_origin_,profile_dir_/L"statistics-cache",music_folders_);statistics_.poll(true);seed_adjustments();
+        statistics_.configure(statistics_origin_,profile_dir_/L"statistics-cache",music_folders_);statistics_.poll(true);
         save_preferences(); changed(); refresh_cooldown_preview(); update_monitor();
         log_.write("storage.configure", "music_roots=" + std::to_string(roots.size()));
     }
@@ -995,7 +994,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         statistics_window_.on_feedback=[this](const std::wstring& message){settings_window_.feedback(message);};
         statistics_window_.on_log_folder=[this]{if(!log_file_.empty() && reinterpret_cast<INT_PTR>(ShellExecuteW(statistics_window_.handle(),L"open",log_file_.parent_path().c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)throw std::runtime_error("Could not open log folder");};
         statistics_window_.on_data=[this]{return statistics_data();};
-        statistics_window_.on_settings=[this](const ignorant::LearningOptions& options,bool collecting){std::lock_guard<std::recursive_mutex> lock(mutex_);statistics_.options=options;statistics_.options_changed();seed_adjustments();statistics_.pause(!collecting);save_preferences();changed();refresh_cooldown_preview();update_monitor();};
+        statistics_window_.on_settings=[this](const ignorant::LearningOptions& options,bool collecting){std::lock_guard<std::recursive_mutex> lock(mutex_);statistics_.options=options;statistics_.options_changed();statistics_.pause(!collecting);save_preferences();changed();refresh_cooldown_preview();update_monitor();};
         statistics_window_.on_clear=[this]{std::lock_guard<std::recursive_mutex> lock(mutex_);statistics_.clear();changed();};
         statistics_window_.on_sync=[this]{std::lock_guard<std::recursive_mutex> lock(mutex_);statistics_.poll(true);};
         statistics_window_.on_export=[this](bool csv){
@@ -1338,36 +1337,27 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         const auto points=(statistics_.options.smart || statistics_.options.persist)?base*smart_score(key):0;
         return display_weight(base)+(points<0?L" - ":L" + ")+display_weight(std::abs(points));
     }
-    void save_adjustment_points(const std::vector<std::string>& keys,double points) {
+    void save_adjustment_points(const std::vector<std::string>& keys,double points,bool reset_all) {
         std::map<std::string,double> values;
         for(const auto& key:keys) {
             const auto base=effective_weight(key).weight;
             if(!std::isfinite(points) || std::abs(points)>base*statistics_.options.limit+1e-9 || (base==0 && points!=0))throw std::runtime_error("Adjustment exceeds this track's smart limit in weight points.");
-            values[key]=base==0?1:1+std::clamp(points/base,-statistics_.options.limit,statistics_.options.limit);
+            values[key]=base==0?0:std::clamp(points/base,-statistics_.options.limit,statistics_.options.limit);
         }
-        adjustment_storage_.set_values(values);statistics_.options.persist=true;save_preferences();changed();refresh_cooldown_preview();
+        using Edit = ignorant::AdjustmentStorage::Edit;
+        adjustment_storage_.edit(values,reset_all?Edit::ResetAll:Edit::SetLocal,statistics_.options.limit);
+        statistics_.options.persist=true;save_preferences();changed();refresh_cooldown_preview();
     }
     double smart_score(const std::string& key) {
         if(statistics_.options.persist) {
-            ignorant::Weights defaults;defaults.set_default(1);
-            const auto saved=adjustment_storage_.resolve(defaults,key);
-            if(!saved.file.empty())return std::clamp(saved.weight-1,-statistics_.options.limit,statistics_.options.limit);
+            if(const auto saved=adjustment_storage_.resolve(key))
+                return std::clamp(saved->combined,-statistics_.options.limit,statistics_.options.limit);
         }
         return statistics_.score(key);
     }
-    void seed_adjustments() {
-        if(!statistics_.options.persist)return;
-        ignorant::Weights neutral;neutral.set_default(1);std::map<std::string,double> initial;
-        for(const auto& r:statistics_.records()) {
-            if(r.kind=="F" && adjustment_storage_.target(r.key) && adjustment_storage_.resolve(neutral,r.key).file.empty())
-                initial[r.key]=1+statistics_.score(r.key);
-        }
-        adjustment_storage_.set_values(initial,true);
-    }
-    void save_adjustment(const std::vector<std::string>& keys,double percent) {
-        if(!std::isfinite(percent) || std::abs(percent)>statistics_.options.limit*100+1e-9)throw std::runtime_error("Smart adjustment exceeds the configured maximum percent.");
-        adjustment_storage_.set_many(keys,1+percent/100);
-        statistics_.options.persist=true;save_preferences();changed();refresh_cooldown_preview();
+    double local_adjustment_points(const std::string& key) {
+        const auto saved=adjustment_storage_.resolve(key);
+        return saved ? saved->local*effective_weight(key).weight : 0;
     }
     double learned_weight(const std::string& key,double mean) {
         const auto& o=statistics_.options;
@@ -1411,8 +1401,8 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         std::wostringstream status;
         status << L"Saved weight " << std::setprecision(8) << value << L" to " << tracks.size() << L" selected entries in their music roots";
         if(GetFocus()!=GetDlgItem(window,IDC_ADJUSTMENT)) {
-            const auto score=smart_score(tracks.front())*effective_weight(tracks.front()).weight;bool same=true;
-            for(const auto& key:tracks)if(smart_score(key)*effective_weight(key).weight!=score)same=false;
+            const auto score=local_adjustment_points(tracks.front());bool same=true;
+            for(const auto& key:tracks)if(local_adjustment_points(key)!=score)same=false;
             SetDlgItemTextW(window,IDC_ADJUSTMENT,same?display_weight(score).c_str():L"");
         }
         SetDlgItemTextW(window, IDC_STATUS, status.str().c_str());
@@ -1507,7 +1497,8 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         EnableWindow(GetDlgItem(window, IDC_APPLY_WEIGHT), !tracks.empty());
         EnableWindow(GetDlgItem(window, IDC_SELECT_ALL), !visible_tracks_.empty());
         EnableWindow(GetDlgItem(window, IDC_RESET_WEIGHT), FALSE);
-        for(int id:{IDC_ADJUSTMENT,IDC_APPLY_ADJUSTMENT,IDC_RESET_ADJUSTMENT})EnableWindow(GetDlgItem(window,id),!tracks.empty());
+        const bool can_adjust=!tracks.empty() && std::all_of(tracks.begin(),tracks.end(),[this](const auto& key){return storage_.target(key).has_value();});
+        for(int id:{IDC_ADJUSTMENT,IDC_APPLY_ADJUSTMENT,IDC_RESET_ADJUSTMENT,IDC_RESET_ALL_ADJUSTMENTS})EnableWindow(GetDlgItem(window,id),can_adjust);
         if (tracks.empty()) {
             SetDlgItemTextW(window, IDC_STATUS, L"No tracks selected. Use Ctrl/Shift-click or Select all, then click a weight."); return;
         }
@@ -1529,8 +1520,8 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
             SetDlgItemTextW(window, IDC_WEIGHT, custom.str().c_str());
         }
         if(GetFocus()!=GetDlgItem(window,IDC_ADJUSTMENT)) {
-            const auto score=smart_score(tracks.front())*effective_weight(tracks.front()).weight;bool same=true;
-            for(const auto& key:tracks)if(smart_score(key)*effective_weight(key).weight!=score)same=false;
+            const auto score=local_adjustment_points(tracks.front());bool same=true;
+            for(const auto& key:tracks)if(local_adjustment_points(key)!=score)same=false;
             SetDlgItemTextW(window,IDC_ADJUSTMENT,same?display_weight(score).c_str():L"");
         }
         SetDlgItemTextW(window, IDC_STATUS, status.str().c_str());
@@ -1690,19 +1681,24 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
             apply_editor_weight(window, parse_custom_weight(control_text(window, IDC_WEIGHT))); return;
         }
         if (id == IDOK || id == IDCANCEL) { ShowWindow(settings_window_.handle(),SW_HIDE); return; }
-        if (id == IDC_REFRESH) refresh(window);
+        if (id == IDC_REFRESH) {
+            adjustment_storage_.configure(storage_.roots(),statistics_origin_);
+            changed();refresh_cooldown_preview();refresh(window);update_monitor();
+        }
         if (id == IDC_SELECT_ALL) {
             track_table_.select_all(); selection(window);
         }
-        if(id==IDC_APPLY_ADJUSTMENT || id==IDC_RESET_ADJUSTMENT) {
+        if(id==IDC_APPLY_ADJUSTMENT || id==IDC_RESET_ADJUSTMENT || id==IDC_RESET_ALL_ADJUSTMENTS) {
             const auto keys=selected_tracks(window);
             if(!keys.empty()) {
-                double percent=0;
+                const bool reset_all=id==IDC_RESET_ALL_ADJUSTMENTS;
+                if(reset_all && MessageBoxW(window,L"Sync the music folder on every device before resetting. The reset will reach the other devices through music-folder sync. Reset all devices for the selected tracks?",L"Reset smart adjustments",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES) return;
+                double points=0;
                 if(id==IDC_APPLY_ADJUSTMENT) {
                     std::wistringstream in(control_text(window,IDC_ADJUSTMENT));in.imbue(std::locale::classic());
-                    if(!(in>>percent) || !(in>>std::ws).eof())throw std::runtime_error("Enter signed weight points, for example -0.2 or 0.4.");
+                    if(!(in>>points) || !(in>>std::ws).eof())throw std::runtime_error("Enter signed weight points, for example -0.2 or 0.4.");
                 }
-                save_adjustment_points(keys,percent);refresh(window);update_monitor();
+                save_adjustment_points(keys,points,reset_all);refresh(window);update_monitor();
             }
         }
         if (id == IDC_RESET_WEIGHT) {
@@ -1790,7 +1786,6 @@ public:
                 }
             }
             if(before) {
-                learning_score_before_=smart_score(key);
                 learning_keys_.clear();learning_before_.clear();
                 auto playlist=playlist_for(nullptr);
                 if(playlist)for(int i=0;i<playlist->GetItemCount();++i) {
@@ -1802,7 +1797,7 @@ public:
                 for(const auto& k:learning_keys_)learning_before_[k]=learned_weight(k,mean);
             } else {
                 if(r.kind=="F" && statistics_.options.persist) {
-                    try {adjustment_storage_.set_many({key},1+std::clamp(learning_score_before_+r.value,-statistics_.options.limit,statistics_.options.limit));}
+                    try {adjustment_storage_.edit({{key,r.value}},ignorant::AdjustmentStorage::Edit::Learn,statistics_.options.limit);}
                     catch(const std::exception& e){storage_error_=from_utf8(e.what());log_.write("learning.save.error",e.what());}
                 }
                 const auto mean=statistics_.mean(learning_keys_);
@@ -1862,9 +1857,9 @@ public:
             log_.write("plugin.start", "version=" + std::string(ignorant::build_version) + " core=" + ignorant::core_version + " arch=" + std::string(sizeof(void*) == 8 ? "x64" : "x86") + " pid=" + std::to_string(GetCurrentProcessId()));
             preferences_file_ = profile_dir_ / L"preferences.ini";
             load_preferences();
-            try { storage_.configure(music_folders_); adjustment_storage_.configure(music_folders_,"IgnorantShuffle.adjustments.tsv"); }
+            try { storage_.configure(music_folders_); adjustment_storage_.configure(storage_.roots(),statistics_origin_); }
             catch (const std::exception& error) { storage_error_ = from_utf8(error.what()); log_.write("storage.error", error.what()); }
-            statistics_.configure(statistics_origin_,profile_dir_/L"statistics-cache",music_folders_);statistics_.poll(true);seed_adjustments();
+            statistics_.configure(statistics_origin_,profile_dir_/L"statistics-cache",music_folders_);statistics_.poll(true);
             try{reload_shared_settings();}catch(const std::exception& e){preferences_error_=from_utf8(e.what());log_.write("settings.shared.error",e.what());}
             save_preferences();
             // Loading the plugin during playback must also cool down the track

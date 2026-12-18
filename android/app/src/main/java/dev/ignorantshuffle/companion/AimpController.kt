@@ -137,31 +137,46 @@ class AimpController(private val context: Context) {
     private var statisticsCounts: Map<String, Long> = emptyMap()
     private var statisticsConfiguration: Pair<FolderConfig,List<LibraryFile>>?=null
     private fun learningCounts()=tracks.associate {it.key to (statisticsCounts[folder.statisticsKey(it)]?:statisticsCounts[it.key]?:0L)}
-    fun smartScore(track: Track): Double = (if(preferences.smartWeights.persist) folder.adjustment(track) ?: statistics.smartScores[folder.statisticsKey(track)] ?: statistics.smartScores[track.key] ?: 0.0
+    fun smartScore(track: Track): Double = (if(preferences.smartWeights.persist) folder.adjustment(track)?.combined ?: statistics.smartScores[folder.statisticsKey(track)] ?: statistics.smartScores[track.key] ?: 0.0
         else statistics.smartScores[folder.statisticsKey(track)] ?: statistics.smartScores[track.key] ?: 0.0).coerceIn(-preferences.smartWeights.limit,preferences.smartWeights.limit)
+    fun localSmartPoints(track: Track) = weight(track)*(folder.adjustment(track)?.local ?: 0.0)
     fun smartPoints(track: Track) = weight(track)*smartScore(track)
     fun weightSummary(track: Track) = WeightPresentation.summary(weight(track),if(preferences.smartWeights.enabled || preferences.smartWeights.persist) smartScore(track) else 0.0)
     private fun learningScores()=tracks.associate {it.key to smartScore(it)}
     fun setSmartAdjustment(track: Track, text: String) = guarded {
         val points=text.toDoubleOrNull() ?: error("Enter a signed weight adjustment")
         val score=WeightPresentation.scoreFromPoints(weight(track),points,preferences.smartWeights.limit)
-        if(!preferences.smartWeights.persist)changePreferences(preferences.copy(smartWeights=preferences.smartWeights.copy(persist=true)))
-        folder.editAdjustment(track,score,smartScore(track),limit=preferences.smartWeights.limit)
-        acknowledge("Smart adjustment saved")
+        saveSmartAdjustment(track,score,SavedAdjustments.Edit.SetLocal,"Smart adjustment saved for this device")
+    }
+    fun resetSmartAdjustment(track: Track, allDevices: Boolean) = guarded {
+        saveSmartAdjustment(track,0.0,if(allDevices) SavedAdjustments.Edit.ResetAll else SavedAdjustments.Edit.SetLocal,
+            if(allDevices) "Smart adjustment reset will sync to all devices" else "Smart adjustment reset for this device")
+    }
+    private fun saveSmartAdjustment(track: Track, score: Double, mode: SavedAdjustments.Edit, message: String) {
+        check(!folder.blocked) { "Reload music folders before editing adjustments" }
+        folder.editAdjustment(track,score,mode,preferences.smartWeights.limit) { _,_ -> guarded {
+            if(!preferences.smartWeights.persist)
+                changePreferences(preferences.copy(smartWeights=preferences.smartWeights.copy(persist=true)))
+            acknowledge(message)
+        } }
     }
     private var passCompleted = false
     private var passStarted = false
     val statistics = StatisticsRepository(context, onLearningNotice = { key, reason, old, new, step ->
         val track=tracks.find { folder.statisticsKey(it)==key || it.key==key }
-        val before=if(preferences.smartWeights.persist && track!=null) folder.adjustment(track) ?: old else old
-        val after=if(preferences.smartWeights.persist) SavedAdjustments.updated(before,step,preferences.smartWeights.limit) else new
-        if(preferences.smartWeights.persist && track!=null && folder.match(track).path!=null)
-            folder.editAdjustment(track,null,before,step,preferences.smartWeights.limit)
-        val title = tracks.find { folder.statisticsKey(it) == key || it.key == key }?.title ?: key.substringAfterLast('/')
-        if(track!=null) acknowledge("Smart weights: $reason · $title: " + WeightPresentation.summary(weight(track),after) +
-            " (change " + WeightPresentation.number(weight(track)*(after-before)) + " points)")
+        if(track!=null) {
+            fun notice(before: Double, after: Double) = acknowledge("Smart weights: $reason · ${track.title}: " +
+                WeightPresentation.summary(weight(track),after) +
+                " (change " + WeightPresentation.number(weight(track)*(after-before)) + " points)")
+            if(preferences.smartWeights.persist && folder.match(track).path!=null && !folder.blocked) {
+                val limit=preferences.smartWeights.limit
+                folder.editAdjustment(track,step,SavedAdjustments.Edit.Learn,limit) { after,before ->
+                    notice((before?.combined ?: old).coerceIn(-limit,limit),after.combined.coerceIn(-limit,limit))
+                }
+            } else notice(old,new)
+        }
     }, onSmartScores = { scores ->
-        model.smartWeights(preferences.smartWeights,tracks.associate {it.key to (if(preferences.smartWeights.persist) folder.adjustment(it) ?: scores[folder.statisticsKey(it)] ?: scores[it.key] ?: 0.0 else scores[folder.statisticsKey(it)] ?: scores[it.key] ?: 0.0)})
+        model.smartWeights(preferences.smartWeights,tracks.associate {it.key to (if(preferences.smartWeights.persist) folder.adjustment(it)?.combined ?: scores[folder.statisticsKey(it)] ?: scores[it.key] ?: 0.0 else scores[folder.statisticsKey(it)] ?: scores[it.key] ?: 0.0)})
         if(connected && !pending) { updatePreview("Smart listening feedback");scheduleTimer() }
     }) { counts ->
         val before = tracks.associate { it.key to model.selectionWeight(it) }
@@ -412,7 +427,6 @@ class AimpController(private val context: Context) {
         if (commonSettings() != commonBefore) queueSharedSettingsSave(commonBefore)
         model.balance(value.balanceListening, learningCounts(),value.balanceStrength)
         model.smartWeights(value.smartWeights,learningScores())
-        if(value.smartWeights.persist && !preferencesBeforeLearning.persist && statistics.ready)folder.seedAdjustments(tracks.associateWith { smartScore(it) })
         if(value.smartWeights!=preferencesBeforeLearning) statistics.configureSmartWeights(value.smartWeights)
         if (connected && !pending) { updatePreview("Preferences changed"); scheduleTimer() }
         if (debugChanged) {
@@ -941,7 +955,6 @@ class AimpController(private val context: Context) {
             if (folder.error != null) disableAutomatic("Music-root weights unavailable; restore access and reload")
             refreshNotifications(); return
         }
-        if(preferences.smartWeights.persist && statistics.ready)folder.seedAdjustments(tracks.associateWith { smartScore(it) })
         val configuration=folder.config to folder.files
         if(statisticsConfiguration!=configuration) {
             statisticsConfiguration=configuration

@@ -2,8 +2,10 @@
 #include <algorithm>
 #include <cmath>
 #include <chrono>
+#include <charconv>
 #include <cwchar>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 #ifdef _WIN32
 #define NOMINMAX
@@ -72,7 +74,7 @@ void WeightStorage::configure(const std::vector<std::filesystem::path>& roots,co
     }
     *this = std::move(next);
 }
-Weights WeightStorage::read_current(const std::filesystem::path& path) const {
+static Weights read_weights(const std::filesystem::path& path) {
     auto backup = path; backup += ".bak";
     if (!std::filesystem::exists(path) && std::filesystem::exists(backup))
         throw std::runtime_error("Weights file is missing but its .bak exists. Restore the backup before reloading.");
@@ -81,6 +83,7 @@ Weights WeightStorage::read_current(const std::filesystem::path& path) const {
     catch (const std::exception& error) { throw std::runtime_error("Cannot read " + path.u8string() + ": " + error.what()); }
     return weights;
 }
+Weights WeightStorage::read_current(const std::filesystem::path& path) const { return read_weights(path); }
 Weights& WeightStorage::file(const std::filesystem::path& path) {
     const auto cached = files_.find(path);
     if (cached != files_.end()) return cached->second;
@@ -160,6 +163,163 @@ void WeightStorage::transfer(const std::filesystem::path& root, const std::files
         checked.load(external);
         replace_copy(external, canonical);
         files_[canonical] = std::move(checked);
+    }
+}
+
+namespace {
+const std::string adjustment_prefix = "IgnorantShuffle.adjustments.";
+const std::string legacy_adjustments = adjustment_prefix + "tsv";
+
+bool valid_origin(const std::string& origin) {
+    return !origin.empty() && origin.size() <= 128 &&
+        origin.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") == std::string::npos;
+}
+
+std::string adjustment_filename(const std::string& origin) {
+    return adjustment_prefix + origin + ".tsv";
+}
+
+using Generation = std::pair<int, std::string>;
+struct Contribution { Generation generation; double delta; };
+using Contributions = std::map<std::string, Contribution>;
+
+Contributions read_contributions(const std::filesystem::path& file) {
+    const auto weights = read_weights(file);
+    Contributions result;
+    for (const auto& [key, factor] : weights.entries()) {
+        const auto first = key.find('/');
+        const auto second = first == std::string::npos ? first : key.find('/', first + 1);
+        if (second == std::string::npos || second + 1 == key.size() || factor > 2)
+            throw std::runtime_error("Invalid adjustment row in " + file.u8string());
+        int epoch = 0;
+        const auto number = std::from_chars(key.data(), key.data() + first, epoch);
+        const auto origin = key.substr(first + 1, second - first - 1);
+        if (number.ec != std::errc{} || number.ptr != key.data() + first || epoch < 0 ||
+            key.compare(0, first, std::to_string(epoch)) != 0 ||
+            (epoch == 0 ? origin != "-" : !valid_origin(origin)) ||
+            !result.emplace(key.substr(second + 1), Contribution{{epoch, origin}, factor - 1}).second)
+            throw std::runtime_error("Invalid adjustment row in " + file.u8string());
+    }
+    return result;
+}
+
+struct AdjustmentFiles {
+    Contributions own;
+    AdjustmentStorage::Values others;
+
+    AdjustmentStorage::Values values() const {
+        auto combined = others;
+        merge(combined, own, true);
+        return combined;
+    }
+
+    static void merge(AdjustmentStorage::Values& values, const Contributions& rows, bool local = false) {
+        for (const auto& [path, row] : rows) {
+            auto& value = values[path];
+            if (row.generation > value.generation) value = {row.generation};
+            if (row.generation == value.generation) {
+                value.combined += row.delta;
+                if (local) value.local = row.delta;
+            }
+        }
+    }
+};
+
+AdjustmentFiles read_adjustments(const std::filesystem::path& root, const std::string& origin) {
+    AdjustmentFiles result;
+    const auto legacy = read_weights(root / legacy_adjustments);
+    for (const auto& [path, factor] : legacy.entries())
+        result.others[path] = {{0, "-"}, factor - 1};
+    std::vector<std::filesystem::path> peers;
+    for (const auto& entry : std::filesystem::directory_iterator(root)) {
+        const auto name = entry.path().filename().u8string();
+        if (name.size() <= adjustment_prefix.size() + 4 || name.compare(0, adjustment_prefix.size(), adjustment_prefix) ||
+            name.compare(name.size() - 4, 4, ".tsv") || !entry.is_regular_file()) continue;
+        const auto peer = name.substr(adjustment_prefix.size(), name.size() - adjustment_prefix.size() - 4);
+        if (peer != origin && valid_origin(peer)) peers.push_back(entry.path());
+    }
+    std::sort(peers.begin(), peers.end());
+    for (const auto& peer : peers) AdjustmentFiles::merge(result.others, read_contributions(peer));
+    result.own = read_contributions(root / adjustment_filename(origin));
+    return result;
+}
+}
+
+void AdjustmentStorage::configure(const std::vector<std::filesystem::path>& roots, const std::string& origin) {
+    if (!valid_origin(origin)) throw std::invalid_argument("Invalid adjustment device identity");
+    AdjustmentStorage next;
+    next.origin_ = origin;
+    for (const auto& root : roots) next.roots_.emplace(root, read_adjustments(root, origin).values());
+    *this = std::move(next);
+}
+
+std::optional<std::filesystem::path> AdjustmentStorage::target(const std::string& track) const {
+    if (uri(track)) return {};
+    for (const auto& [root, values] : roots_) {
+        if (const auto relative = within(std::filesystem::u8path(track), root); relative && !relative->empty()) return root;
+    }
+    return {};
+}
+
+std::optional<AdjustmentStorage::Value> AdjustmentStorage::resolve(const std::string& track) const {
+    if (const auto root = target(track)) {
+        const auto& values = roots_.at(*root);
+        const auto entry = values.find(key_for(*root / legacy_adjustments, track));
+        if (entry != values.end()) return entry->second;
+    }
+    return {};
+}
+
+void AdjustmentStorage::edit(const std::map<std::string, double>& tracks, Edit mode, double limit) {
+    std::map<std::filesystem::path, std::map<std::string, double>> grouped;
+    for (const auto& [track, input] : tracks) {
+        const auto root = target(track);
+        if (!root) throw std::runtime_error("Add this track's music root before saving a smart adjustment.");
+        grouped[*root][key_for(*root / legacy_adjustments, track)] = input;
+    }
+    struct Update { Values values; std::optional<Weights> output; };
+    std::map<std::filesystem::path, Update> updates;
+    for (const auto& [root, edits] : grouped) {
+        auto files = read_adjustments(root, origin_);
+        const auto current = files.values();
+        bool changed = false;
+        for (const auto& [path, input] : edits) {
+            const auto found = current.find(path);
+            const auto value = found == current.end() ? Value{{0, "-"}} : found->second;
+            auto generation = value.generation;
+            double delta = input;
+            if (mode == Edit::Learn) delta = std::clamp(value.local + input, -limit, limit);
+            if (mode == Edit::ResetAll) {
+                if (generation.first == std::numeric_limits<int>::max()) throw std::runtime_error("Smart adjustment reset limit reached.");
+                generation = {generation.first + 1, origin_};
+                delta = 0;
+            }
+            const auto prior = files.own.find(path);
+            const auto factor = 1 + delta;
+            if (prior != files.own.end() && prior->second.generation == generation && 1 + prior->second.delta == factor)
+                continue;
+            files.own[path] = {generation, factor - 1};
+            changed = true;
+        }
+        Update update{files.values(), {}};
+        if (changed) {
+            update.output.emplace();
+            for (const auto& [path, row] : files.own)
+                update.output->set(std::to_string(row.generation.first) + "/" + row.generation.second + "/" + path, 1 + row.delta);
+        }
+        updates.emplace(root, std::move(update));
+    }
+    std::size_t saved = 0;
+    try {
+        for (auto& [root, update] : updates) {
+            if (update.output) {
+                update.output->save(root / adjustment_filename(origin_));
+                ++saved;
+            }
+            roots_.at(root) = std::move(update.values);
+        }
+    } catch (const std::exception& error) {
+        throw std::runtime_error(std::to_string(saved) + " music-root adjustment files saved before failure: " + error.what());
     }
 }
 }

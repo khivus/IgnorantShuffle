@@ -1,5 +1,6 @@
 #include "weight_storage.h"
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -64,16 +65,53 @@ int main() {
         check(saved.get("Other.flac") == 9, "Edits preserve synchronized values that arrived after caching.");
         storage.clear_many({first});
         check(storage.resolve(defaults, first).weight == 2.5, "Use default removes the root entry.");
-        WeightStorage adjustments;adjustments.configure({root,other},"IgnorantShuffle.adjustments.tsv");
-        Weights neutral;neutral.set_default(1);
-        const auto base_file=contents(root/"IgnorantShuffle.weights.tsv");
-        adjustments.set_many({first},.98);
-        check(adjustments.resolve(neutral,first).weight==.98,"Signed smart adjustment persists as a separate factor");
-        adjustments.configure({root,other},"IgnorantShuffle.adjustments.tsv");
-        check(adjustments.resolve(neutral,first).weight==.98,"Smart adjustment survives reload");
-        adjustments.set_many({first},1);
-        check(adjustments.resolve(neutral,first).weight==1 && !adjustments.resolve(neutral,first).file.empty(),"Explicit reset retains neutral override");
-        check(contents(root/"IgnorantShuffle.weights.tsv")==base_file,"Editing/resetting smart adjustment leaves base file intact");
+        using Edit = AdjustmentStorage::Edit;
+        const auto offline = fixture / "Offline device";
+        fs::create_directories(offline);
+        const auto offline_track = (offline / "Artist" / "Song.flac").u8string();
+        const auto legacy = root / "IgnorantShuffle.adjustments.tsv";
+        const std::string legacy_text = "1.03\tArtist/Song.flac\n";
+        write(legacy, legacy_text);
+        fs::copy_file(legacy, offline / legacy.filename());
+        const auto base_file = contents(weights_file);
+        const auto local_shard = root / "IgnorantShuffle.adjustments.windows-first.tsv";
+        const auto offline_shard = offline / "IgnorantShuffle.adjustments.android-second.tsv";
+        const auto peer_shard = root / offline_shard.filename();
+        AdjustmentStorage desktop, phone;
+        desktop.configure({root, other}, "windows-first");
+        phone.configure({offline}, "android-second");
+        desktop.edit({{first, -.02}}, Edit::SetLocal, .15);
+        phone.edit({{offline_track, .04}}, Edit::SetLocal, .15);
+        fs::copy_file(offline_shard, peer_shard);
+        fs::copy_file(local_shard, offline / local_shard.filename());
+        write(root / "IgnorantShuffle.adjustments.windows-first.sync-conflict-20261218-123456-A1B2C3D.tsv", "ignored\n");
+        desktop.configure({root, other}, "windows-first");
+        phone.configure({offline}, "android-second");
+        check(std::abs(desktop.resolve(first)->combined - .05) < 1e-12 &&
+            std::abs(phone.resolve(offline_track)->combined - .05) < 1e-12 &&
+            !desktop.resolve(second), "Independent offline contributions and one legacy baseline converge.");
+        const auto peer_before = contents(peer_shard);
+        desktop.edit({{first, 0}}, Edit::SetLocal, .15);
+        check(std::abs(desktop.resolve(first)->combined - .07) < 1e-12 &&
+            desktop.resolve(first)->local == 0, "Local reset removes only this device's contribution.");
+        desktop.edit({{first, 0}}, Edit::ResetAll, .15);
+        check(desktop.resolve(first)->combined == 0 && contents(peer_shard) == peer_before,
+            "Global reset wins without editing a peer snapshot.");
+        phone.edit({{offline_track, .10}}, Edit::SetLocal, .15);
+        fs::copy_file(offline_shard, peer_shard, fs::copy_options::overwrite_existing);
+        desktop.configure({root, other}, "windows-first");
+        check(desktop.resolve(first)->combined == 0, "A stale offline edit cannot resurrect a reset.");
+        fs::copy_file(local_shard, offline / local_shard.filename(), fs::copy_options::overwrite_existing);
+        phone.edit({{offline_track, -.01}}, Edit::Learn, .15);
+        fs::copy_file(offline_shard, peer_shard, fs::copy_options::overwrite_existing);
+        desktop.configure({root, other}, "windows-first");
+        check(std::abs(desktop.resolve(first)->combined + .01) < 1e-12, "New learning applies after receiving the reset.");
+        desktop.edit({{first, -.15}}, Edit::SetLocal, .15);
+        desktop.edit({{first, .06}}, Edit::Learn, .15);
+        check(std::abs(desktop.resolve(first)->combined + .10) < 1e-12,
+            "Learning updates the local contribution independently of the combined cap.");
+        check(contents(legacy) == legacy_text && contents(weights_file) == base_file,
+            "Adjustment edits preserve the legacy baseline file and base weights.");
         const auto imported = fixture / "import.tsv", exported = fixture / "export.tsv";
         const std::string exact = "\xef\xbb\xbf# comment\r\n2.5000\tArtist/Song.flac\r\n";
         write(imported, exact); storage.transfer(root, imported, false); storage.transfer(root, exported, true);
