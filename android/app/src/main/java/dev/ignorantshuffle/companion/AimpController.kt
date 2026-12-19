@@ -211,7 +211,8 @@ class AimpController(private val context: Context) {
     private var settingsIo = false
     private var settingsQueued = false
     private var sharedRoot: String? = null
-    private var deviceSettings: Map<String, DeviceValues.Record>? = null
+    private var deviceSettings by mutableStateOf<Map<String, DeviceValues.Record>?>(null)
+    val deviceCooldown get() = deviceSettings?.get("cooldown")?.value?.toInt() ?: settings.cooldown
     private var observedSettings = emptyMap<String, DeviceValues.Record>()
     private val sharedSettingsRoot get() = folder.config.roots.firstOrNull()?.uri
     private fun commonSettings() = PortableSettings(settings, preferences.balanceListening, preferences.balanceStrength, preferences.smartWeights)
@@ -219,10 +220,10 @@ class AimpController(private val context: Context) {
     private fun localSettings(): Map<String, DeviceValues.Record> {
         deviceSettings?.let { return it }
         val records = sharedStore.getString("deviceValues", null)?.let {
-            DeviceValues.decode(PortableWeights.parse(it), settingsOrigin)
+            DeviceValues.decode(DeviceValues.readPreference(it), settingsOrigin)
         }.orEmpty().toMutableMap()
         commonSettings().values().forEach { (key, value) -> records.putIfAbsent(key, DeviceValues.Record(0, "", value)) }
-        val pending = sharedStore.getString("pendingPatch", null)?.let(PortableWeights::parse)
+        val pending = sharedStore.getString("pendingPatch", null)?.let(DeviceValues::readPreference)
         pending?.filterKeys { it in records && it != "version" }?.forEach { (key, value) ->
             DeviceValues.stamp(records, emptyMap(), key, value, System.currentTimeMillis())
         }
@@ -242,6 +243,7 @@ class AimpController(private val context: Context) {
         sharedStore.edit().putBoolean("enabled", enabled).apply()
         shareSettings = enabled
         if (!enabled) applyDeviceSettings(emptyMap())
+        sharedSettingsStatus = if (enabled) "Loading latest synced settings" else "Using this device's settings"
         loadSharedSettings()
     }
 

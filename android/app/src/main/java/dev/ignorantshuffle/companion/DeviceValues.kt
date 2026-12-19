@@ -5,6 +5,9 @@ internal object DeviceValues {
     data class Record(val time: Long, val origin: String, val value: Double?)
     private val device = Regex("[A-Za-z0-9-]{1,128}")
 
+    // The Android preferences XML serializer can append indentation after a final newline.
+    fun readPreference(text: String) = PortableWeights.parse(text.trimEnd())
+
     fun documents(source: WeightDocuments, filename: String): WeightDocuments = object : WeightDocuments by source {
         private fun name(value: String) = value.replace(PortableWeights.FILENAME, filename)
         override fun find(name: String) = source.find(name(name))

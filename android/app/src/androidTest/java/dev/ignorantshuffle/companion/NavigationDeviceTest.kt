@@ -29,6 +29,7 @@ class NavigationDeviceTest : InstrumentationTestCase() {
         var direction=AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
         var previousLabels: String?=null
         for(attempt in 0..60) {
+            if(label=="Open navigation drawer" && find("Not now")!=null) click("Not now")
             var node=find(label)
             if(node!=null) {
                 if(toggle && !node.isCheckable) {
@@ -66,6 +67,32 @@ class NavigationDeviceTest : InstrumentationTestCase() {
         }
         fail("Cannot click: $label. Visible UI: " + nodes(root()).filter { it.isVisibleToUser }.joinToString { "${it.text}/${it.contentDescription}" })
     }
+    fun testCooldownFieldRefreshesWhenSettingsChangeOnAnotherPage() {
+        val activity=instrumentation.startActivitySync(Intent(instrumentation.targetContext,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val controller=(instrumentation.targetContext.applicationContext as ShuffleApplication).controller
+        val original=controller.settings
+        try {
+            assertNull(controller.storageError)
+            instrumentation.runOnMainSync { controller.configure(original.copy(cooldown=41,finite=false)) }
+            click("Open navigation drawer")
+            click("Shuffle rules",scroll=true)
+            click("Apply shuffle settings",scroll=true)
+            waitFor("41")
+            click("Open navigation drawer")
+            click("Music folders",scroll=true)
+            waitFor("Use latest settings across devices")
+            instrumentation.runOnMainSync { controller.configure(original.copy(cooldown=14,finite=false)) }
+            click("Open navigation drawer")
+            click("Shuffle rules",scroll=true)
+            // The scroll position and text draft were saved when leaving the page.
+            // The old text must not be restored over the new applied cooldown.
+            waitFor("14")
+            assertNull(find("41"))
+        } finally {
+            instrumentation.runOnMainSync { controller.configure(original);activity.finish() }
+        }
+    }
+
     fun testDrawerDestinationsAndStatisticsClearConfirmation() {
         assertEquals("Ignorant Shuffle", instrumentation.targetContext.applicationInfo.loadLabel(instrumentation.targetContext.packageManager).toString())
         for(command in listOf("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard")) {

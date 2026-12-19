@@ -448,11 +448,13 @@ private fun PlaylistPage(m: AimpController, edit: (Track) -> Unit) {
 
 @Composable
 private fun ShufflePage(m: AimpController, chooseMusicFolder: () -> Unit, importWeights: () -> Unit, exportWeights: () -> Unit, group: String, batteryExempt: Boolean, batterySettings: () -> Unit) {
-    var default by rememberSaveable(m.settings.defaultWeight) { mutableStateOf(m.settings.defaultWeight.toString()) }
-    var minimum by rememberSaveable(m.settings.minimumWeight) { mutableStateOf(m.settings.minimumWeight.toString()) }
-    var cooldownQualifiedOnly by rememberSaveable(m.settings.cooldownQualifiedOnly) { mutableStateOf(m.settings.cooldownQualifiedOnly) }
-    var cooldown by rememberSaveable(m.settings.cooldown) { mutableStateOf(m.settings.cooldown.toString()) }
-    var finite by rememberSaveable(m.settings.finite) { mutableStateOf(m.settings.finite) }
+    // The page can leave composition while Music folders changes the active settings.
+    // Key the saved draft itself by the value it was edited from.
+    var default by key(m.settings.defaultWeight) { rememberSaveable { mutableStateOf(m.settings.defaultWeight.toString()) } }
+    var minimum by key(m.settings.minimumWeight) { rememberSaveable { mutableStateOf(m.settings.minimumWeight.toString()) } }
+    var cooldownQualifiedOnly by key(m.settings.cooldownQualifiedOnly) { rememberSaveable { mutableStateOf(m.settings.cooldownQualifiedOnly) } }
+    var cooldown by key(m.settings.cooldown) { rememberSaveable { mutableStateOf(m.settings.cooldown.toString()) } }
+    var finite by key(m.settings.finite) { rememberSaveable { mutableStateOf(m.settings.finite) } }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var lead by rememberSaveable(m.preferences.leadMs) { mutableStateOf(m.preferences.leadMs.toString()) }
     var correctionDelay by rememberSaveable(m.preferences.correctionDelayMs) { mutableStateOf(m.preferences.correctionDelayMs.toString()) }
@@ -480,6 +482,8 @@ private fun ShufflePage(m: AimpController, chooseMusicFolder: () -> Unit, import
             Section("Shared settings") {
                 Toggle("Use latest settings across devices", "Off uses this device's shuffle rules and learning options. Each edit is saved in this device's file. Sync the first music root to share those edits.", m.shareSettings, onChange = m::changeSharedSettings)
                 Text(m.sharedSettingsStatus, style = MaterialTheme.typography.bodySmall)
+                Text("Cooldown in tracks · Applied ${m.settings.cooldown} · This device ${m.deviceCooldown}",
+                    style = MaterialTheme.typography.bodySmall)
                 Row {
                     TextButton(onClick = m::reloadSharedSettings, enabled = m.folder.active) { Text("Reload settings") }
                     TextButton(onClick = m::publishSharedSettings, enabled = m.folder.active) { Text("Publish this device's settings") }

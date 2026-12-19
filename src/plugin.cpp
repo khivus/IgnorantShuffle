@@ -1533,6 +1533,12 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         std::wstring status = prefix;
         if (!status.empty()) status += L"\r\n";
         if (!storage_error_.empty()) status += L"Error: " + storage_error_ + L"\r\n";
+        const auto local = device_settings_.find("cooldown");
+        const auto device_cooldown = local == device_settings_.end() ? cooldown_ :
+            static_cast<int>(local->second.value.value_or(cooldown_));
+        status += (share_settings_ ? L"Latest settings" : L"This device's settings");
+        status += L" | Cooldown: " + std::to_wstring(cooldown_) +
+            L" applied, " + std::to_wstring(device_cooldown) + L" on this device\r\n";
         if (music_folders_.empty()) status += L"Add music roots before saving track weights. Unconfigured tracks use the default weight.";
         for (const auto& root : music_folders_) status += root.wstring() + L"\r\n";
         SetDlgItemTextW(window, IDC_STORAGE_STATUS, status.c_str());
@@ -1615,8 +1621,14 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
                 const auto id = LOWORD(wparam);
                 if(HIWORD(wparam)!=BN_CLICKED)return FALSE;
                 if (id == IDOK || id == IDCANCEL) ShowWindow(self->settings_window_.handle(),SW_HIDE);
-                else if(id==IDC_SHARE_SETTINGS){self->share_settings_=IsDlgButtonChecked(window,id)==BST_CHECKED;self->save_preferences();self->reload_shared_settings();}
-                else if(id==IDC_RELOAD_SETTINGS)self->reload_shared_settings();
+                else if(id==IDC_SHARE_SETTINGS || id==IDC_RELOAD_SETTINGS) {
+                    if (id==IDC_SHARE_SETTINGS) {
+                        self->share_settings_=IsDlgButtonChecked(window,id)==BST_CHECKED;
+                        self->save_preferences();
+                    }
+                    self->reload_shared_settings();
+                    self->storage_status(window);
+                }
                 else if(id==IDC_PUBLISH_SETTINGS)self->publish_shared_settings();
                 else if (id == IDC_BROWSE_MUSIC) self->browse_music_folder(window);
                 else if (id == IDC_APPLY_STORAGE) self->apply_storage_dialog(window);

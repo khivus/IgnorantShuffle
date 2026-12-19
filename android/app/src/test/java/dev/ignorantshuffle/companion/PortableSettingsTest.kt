@@ -12,7 +12,8 @@ class PortableSettingsTest {
         DeviceValues.stamp(local, peer, "minimum", 1.0, 100)
         assertEquals(100L, local.getValue("cooldown").time)
         assertEquals(301L, local.getValue("minimum").time)
-        assertEquals(local, DeviceValues.decode(DeviceValues.encode(local), ""))
+        val serialized = PortableWeights.write(DeviceValues.encode(local))
+        assertEquals(local, DeviceValues.decode(DeviceValues.readPreference(serialized + "    "), ""))
     }
 
     @Test fun sharedWindowsFixtureAndRoundTrip() {

@@ -1984,21 +1984,35 @@ struct PluginChecks {
         plugin.reload_shared_settings();
         check(plugin.cooldown_==9 && plugin.weights_.fallback()==8,
               "A subsequent edit to the same setting wins.");
-        plugin.share_settings_=false;
-        plugin.reload_shared_settings();
+        const auto observed=ignorant::read_device_values(root,"settings");
+        ignorant::stamp_value(peer,observed,"cooldown",14);
+        ignorant::publish_device_values(root,"settings","android-peer",peer);
+        module=GetModuleHandleW(nullptr);
+        const auto storage=CreateDialogParamW(module,MAKEINTRESOURCEW(IDD_STORAGE),nullptr,Plugin::storage_proc,reinterpret_cast<LPARAM>(&plugin));
+        const auto rules=CreateDialogParamW(module,MAKEINTRESOURCEW(IDD_RULES),nullptr,Plugin::rules_proc,reinterpret_cast<LPARAM>(&plugin));
+        check(storage && rules,"Settings source test opens the real dialog controls.");
+        SendMessageW(storage,WM_COMMAND,MAKEWPARAM(IDC_RELOAD_SETTINGS,BN_CLICKED),0);
+        check(plugin.cooldown_==14 && GetDlgItemInt(rules,IDC_COOLDOWN,nullptr,FALSE)==14 &&
+            Plugin::control_text(storage,IDC_STORAGE_STATUS).find(L"14 applied, 9 on this device")!=std::wstring::npos,
+            "Reload shows the distinct synced and local cooldowns.");
+        CheckDlgButton(storage,IDC_SHARE_SETTINGS,BST_UNCHECKED);
+        SendMessageW(storage,WM_COMMAND,MAKEWPARAM(IDC_SHARE_SETTINGS,BN_CLICKED),0);
+        SendMessageW(storage,WM_COMMAND,MAKEWPARAM(IDC_RELOAD_SETTINGS,BN_CLICKED),0);
         check(plugin.weights_.fallback()==5 && plugin.minimum_weight_==4 && plugin.cooldown_==9,
               "Device mode restores local rules and keeps the device's own edits.");
-        plugin.share_settings_=true;
-        plugin.reload_shared_settings();
-        check(plugin.weights_.fallback()==8 && plugin.cooldown_==9,
+        check(GetDlgItemInt(rules,IDC_COOLDOWN,nullptr,FALSE)==9,"The rules page displays the restored local cooldown.");
+        CheckDlgButton(storage,IDC_SHARE_SETTINGS,BST_CHECKED);
+        SendMessageW(storage,WM_COMMAND,MAKEWPARAM(IDC_SHARE_SETTINGS,BN_CLICKED),0);
+        check(plugin.weights_.fallback()==8 && plugin.cooldown_==14,
               "Combined mode restores the per-key winners without re-stamping them.");
+        DestroyWindow(rules);DestroyWindow(storage);
         ignorant::Weights original;original.load(file);
         check(original.entries()==expected.encode().entries(),"The legacy settings baseline remains unchanged.");
         auto invalid=ignorant::read_device_values(root,"settings");
         ignorant::stamp_value(peer,invalid,"minimum",0);
         ignorant::publish_device_values(root,"settings","android-peer",peer);
         bool failed=false;try{plugin.reload_shared_settings();}catch(...){failed=true;}
-        check(failed && plugin.cooldown_==9 && plugin.minimum_weight_==4,"Invalid shared data preserves applied settings.");
+        check(failed && plugin.cooldown_==14 && plugin.minimum_weight_==4,"Invalid shared data preserves applied settings.");
         plugin.Finalize();manager.active=nullptr;std::filesystem::remove_all(root);
     }
     static void run() {
