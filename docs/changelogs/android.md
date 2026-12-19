@@ -4,6 +4,11 @@ Local preview build history for the Android companion, newest first. See the
 [component changelog index](../../CHANGELOG.md) and [versioning policy](../versioning.md).
 These entries do not imply published GitHub releases.
 
+## 0.20.0 (versionCode 26)
+
+- Sync per-device weights, settings and smart adjustments across Windows and Android.
+- Restore and display device-local cooldown when switching settings source.
+
 ## 0.19.0 (versionCode 25)
 
 - Android can briefly play unresolved tracks to identify them, then return to the original song and position. Choose Manual or Automatic scan under Settings → Playback → Track identification.

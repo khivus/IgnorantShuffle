@@ -3,6 +3,11 @@
 Version history for the Windows AIMP plugin, newest first. See the
 [component changelog index](../../CHANGELOG.md) and [versioning policy](../versioning.md).
 
+## 0.23.0
+
+- Sync per-device weights, settings and smart adjustments across Windows and Android.
+- Restore and display device-local cooldown when switching settings source.
+
 ## 0.22.0
 
 - Windows shows paths and file sizes for matching titles and uses AIMP file information when a playlist path is missing.

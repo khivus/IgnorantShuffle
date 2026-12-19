@@ -1,4 +1,4 @@
-# IgnorantShuffle Windows v0.22.0
+# IgnorantShuffle Windows v0.23.0
 
-- Windows shows paths and file sizes for matching titles and uses AIMP file information when a playlist path is missing.
-- Repeated entries for the same identified track now count once in weighted shuffle, even when cooldown is disabled.
+- Sync per-device weights, settings and smart adjustments.
+- Switch between local and latest synced settings, with both cooldown values visible.

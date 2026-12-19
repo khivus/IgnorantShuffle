@@ -1,14 +1,11 @@
 ## What's new
 
-- Android can briefly play unresolved tracks to identify them, then return to the original song and position. Choose Manual or Automatic scan under Settings → Playback → Track identification.
-- The Player notice opens tracks that need review. The file picker shows folders, sizes and durations.
-- Android remembers manual file choices across playlist reloads. Identical copies can share one weight automatically or through **Same track · share weight**.
-
-## Improvements
-
-- Windows shows paths and file sizes for matching titles and uses AIMP file information when a playlist path is missing.
+- Edit song weights and shuffle settings on multiple devices. The newest edit wins for each song or setting after sync.
+- Choose whether each device uses its own settings or the latest synced settings.
+- Combine smart adjustments across devices and reset them on one device or all devices.
 
 ## Fixes
 
-- Repeated entries for the same identified track now count once in weighted shuffle, even when cooldown is disabled.
-- Android follows tracks when AIMP Shuffle reorders the queue during a scan. A single unconfirmed track no longer stops the whole batch.
+- Android restores saved settings after restarting and shows the active cooldown when you return to Shuffle rules.
+
+Existing shared files are read automatically. Upgrade all devices that edit the same music folder.
