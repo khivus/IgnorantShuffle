@@ -1,4 +1,4 @@
-# IgnorantShuffle Android v0.20.0
+# IgnorantShuffle Android v0.21.0
 
-- Sync per-device weights, settings and smart adjustments.
-- Recover saved settings on restart and refresh the cooldown field after changing settings source.
+- Keep file links and listening history when songs move locally or sync from Windows.
+- Sync move records alongside weights and statistics.

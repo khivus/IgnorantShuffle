@@ -4,6 +4,11 @@ Local preview build history for the Android companion, newest first. See the
 [component changelog index](../../CHANGELOG.md) and [versioning policy](../versioning.md).
 These entries do not imply published GitHub releases.
 
+## 0.21.0 (versionCode 27)
+
+- Keep file links and listening history when songs move locally or sync from Windows.
+- Sync move records alongside weights and statistics.
+
 ## 0.20.0 (versionCode 26)
 
 - Sync per-device weights, settings and smart adjustments across Windows and Android.

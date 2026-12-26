@@ -1,11 +1,6 @@
 ## What's new
 
-- Edit song weights and shuffle settings on multiple devices. The newest edit wins for each song or setting after sync.
-- Choose whether each device uses its own settings or the latest synced settings.
-- Combine smart adjustments across devices and reset them on one device or all devices.
+- Rename an album folder or move a single song without losing its play history, weight or learned adjustments.
+- Move music on Windows or Android and keep the same listening history when the other device syncs.
 
-## Fixes
-
-- Android restores saved settings after restarting and shows the active cooldown when you return to Shuffle rules.
-
-Existing shared files are read automatically. Upgrade all devices that edit the same music folder.
+Upgrade both devices and let them index the original files before moving music. Include `IgnorantShuffle.moves.*.tsv` in your folder sync and let sync finish before playing the moved songs.

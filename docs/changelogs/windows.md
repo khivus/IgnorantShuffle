@@ -3,6 +3,11 @@
 Version history for the Windows AIMP plugin, newest first. See the
 [component changelog index](../../CHANGELOG.md) and [versioning policy](../versioning.md).
 
+## 0.24.0
+
+- Follow renamed folders and individual tracks, including moves synced from Android.
+- Sync move records alongside weights and statistics.
+
 ## 0.23.0
 
 - Sync per-device weights, settings and smart adjustments across Windows and Android.

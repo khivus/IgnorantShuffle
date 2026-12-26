@@ -1,4 +1,4 @@
-# IgnorantShuffle Windows v0.23.0
+# IgnorantShuffle Windows v0.24.0
 
-- Sync per-device weights, settings and smart adjustments.
-- Switch between local and latest synced settings, with both cooldown values visible.
+- Follow renamed folders and individual tracks, including moves synced from Android.
+- Sync move records alongside weights and statistics.
