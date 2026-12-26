@@ -1,4 +1,9 @@
 #include "weight_storage.h"
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#include "relocation.h"
+#endif
 #include "shared_settings.h"
 #include <chrono>
 #include <cmath>
@@ -24,6 +29,54 @@ int main() {
     const auto fixture = fs::current_path() / ("storage-fixture-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
         using namespace ignorant;
+#ifdef _WIN32
+        {
+            auto music = fixture / "moves", secondRoot = fixture / "second";
+            auto cache = fixture / "locations.tsv";
+            fs::create_directories(music / "old");
+            fs::create_directories(secondRoot);
+            auto original = music / "old" / "song.flac";
+            write(original, "audio");
+            write(music / "old" / "other.flac", "other");
+            Relocations index;
+            index.scan(cache, {music, secondRoot});
+            WeightStorage weights;
+            weights.configure({music, secondRoot});
+            weights.set_many({original.u8string()}, 0);
+            fs::rename(music / "old", music / "new");
+            auto moved = music / "new" / "song.flac";
+            index.scan(cache, {music, secondRoot});
+            check(index.resolve(moved.u8string()) == original.u8string(), "Folder rename");
+            auto single = secondRoot / "single.flac";
+            fs::rename(moved, single);
+            fs::create_directories(original.parent_path());
+            fs::copy_file(single, original);
+            Relocations reopened;
+            reopened.scan(cache, {music, secondRoot});
+            check(reopened.resolve(single.u8string()) == original.u8string(), "Single move after restart");
+            check(weights.resolve(Weights{}, reopened.resolve(single.u8string())).weight == 0, "Exclusion survives move");
+            check(reopened.resolve(original.u8string()) != original.u8string(), "Copy at old path is independent");
+            auto source = music / "new" / "other.flac";
+            auto copied = secondRoot / "other.flac";
+            fs::copy_file(source, copied);
+            fs::last_write_time(copied, fs::last_write_time(source));
+            fs::remove(source);
+            reopened.scan(cache, {music, secondRoot});
+            check(reopened.resolve(copied.u8string()) == (music / "old" / "other.flac").u8string(),
+                "Copy/delete move with a new file ID preserves the original key");
+            auto one = music / "new" / "ambiguous.mp3";
+            write(one, "unique");
+            reopened.scan(cache, {music, secondRoot});
+            for (auto dir : {secondRoot, music}) {
+                fs::copy_file(one, dir / one.filename());
+                fs::last_write_time(dir / one.filename(), fs::last_write_time(one));
+            }
+            fs::remove(one);
+            reopened.scan(cache, {music, secondRoot});
+            check(reopened.resolve((secondRoot / one.filename()).u8string()) != one.u8string(),
+                "Two possible destinations are ambiguous");
+        }
+#endif
         Weights portable; portable.load(fs::u8path(PORTABLE_WEIGHTS_FIXTURE));
         check(portable.entries().size() == 4 && portable.get("Album/Excluded.flac") == 0 &&
             portable.get(u8"Музыка/Любимая песня.flac") == 25.125, "Windows/Android fixture preserves Unicode, zero and fractions.");

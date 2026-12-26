@@ -951,7 +951,7 @@ class AimpController(private val context: Context) {
         val path = folder.match(track).path
         if (folder.members(track).size > 1) return if (track.key in weights) "Shared weight" else "Shared default"
         return when {
-            path != null && folder.values[folder.match(track).root]?.containsKey(path) == true -> "Music root Ã‚Â· $path"
+            path != null && folder.members(track).any { folder.values[it.storageRoot]?.containsKey(it.storagePath) == true } -> "Music root Ã‚Â· $path"
             else -> "Default"
         }
     }

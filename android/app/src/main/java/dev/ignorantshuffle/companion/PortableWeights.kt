@@ -47,16 +47,19 @@ data class AudioDetails(val durationMs: Long? = null, val album: String = "", va
 
 data class LibraryFile(val path: String, val uri: String, val title: String, val artist: String, val root: String = "",
     val bytes: Long? = null, val durationMs: Long? = null, val album: String = "", val year: String = "", val bitrate: Long? = null,
-    val digest: String? = null) {
+    val digest: String? = null, val sample: String? = null, val modified: Long? = null,
+    val originalRoot: String? = null, val originalPath: String? = null) {
     val details get() = listOfNotNull(
         durationMs?.let { String.format(Locale.ROOT, "%d:%02d", it / 60000, it / 1000 % 60) },
         bytes?.let(::readableSize), bitrate?.let { "${(it + 500) / 1000} kbps" }
     ).joinToString(" · ")
-    val id get() = if (root.isEmpty()) path else "$root|$path"
+    val storageRoot get() = originalRoot ?: root
+    val storagePath get() = originalPath ?: path
+    val id get() = if (storageRoot.isEmpty()) storagePath else "$storageRoot|$storagePath"
 }
 data class FileMatch(val path: String?, val description: String, val root: String = "", val saved: Boolean = false, val groupOnly: Boolean = false)
 data class FolderConfig(val roots: List<MusicRoot> = emptyList(), val links: Map<String, String> = emptyMap(),
-    val transferRoot: String? = null, val groups: Map<String, String> = emptyMap()) {
+    val transferRoot: String? = null, val groups: Map<String, String> = emptyMap(), val missing: List<LibraryFile> = emptyList()) {
     val root get() = transferRoot?.takeIf { selected -> roots.any { it.uri == selected } } ?: roots.firstOrNull()?.uri
     val label get() = roots.firstOrNull { it.uri == root }?.label ?: "No music folders selected"
 }
@@ -124,10 +127,11 @@ class LibraryMatcher(files: List<LibraryFile>, private val config: FolderConfig 
     val groups = FileGroups(files, config)
     fun canonical(match: FileMatch): FileMatch {
         val leader = file(match)?.let(groups::leader) ?: return match
-        return match.copy(path = leader.path, root = leader.root)
+        return match.copy(path = leader.storagePath, root = leader.storageRoot)
     }
     private val paths = files.associateBy { it.id }
-    fun file(match: FileMatch) = match.path?.let { paths[if (match.root.isEmpty()) it else "${match.root}|$it"] }
+    private val locationsByPath = files.associateBy { it.root to it.path }
+    fun file(match: FileMatch) = match.path?.let { locationsByPath[match.root to it] }
     private val uris = files.groupBy { it.uri }
     private val locations = files.mapNotNull { file -> storagePath(file.uri)?.let { it to file } }
         .groupBy({ it.first }, { it.second })

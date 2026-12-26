@@ -51,7 +51,7 @@ class FileGroups(files: List<LibraryFile>, private val config: FolderConfig) {
     fun members(file: LibraryFile) = byId[file.id] ?: listOf(file)
     fun leader(file: LibraryFile) = byId[file.id]?.first() ?: file
     fun weight(file: LibraryFile, values: Map<String, Map<String, Double>>) =
-        members(file).mapNotNull { values[it.root]?.get(it.path) }.minOrNull()
+        members(file).mapNotNull { values[it.storageRoot]?.get(it.storagePath) }.minOrNull()
 
     fun change(selected: List<LibraryFile>, split: Boolean): FolderConfig {
         val ids = selected.flatMap(::members).mapTo(mutableSetOf()) { it.id }
@@ -63,11 +63,11 @@ class FileGroups(files: List<LibraryFile>, private val config: FolderConfig) {
 
 internal fun editCopies(files: List<LibraryFile>, weight: Double?, origin: String, documents: (String) -> WeightDocuments):
     Map<String, Map<String, Double>> {
-    val roots = files.groupBy { it.root }
+    val roots = files.groupBy { it.storageRoot }
     val stores = roots.keys.associateWith(documents)
     val before = stores.mapValues { SharedWeightFile.read(DeviceValues.ownDocuments(it.value, "weights", origin)) }
     val updates = stores.mapValues { (root, docs) ->
-        DeviceValues.weightChanges(DeviceValues.read(docs, "weights"), roots.getValue(root).associate { it.path to weight })
+        DeviceValues.weightChanges(DeviceValues.read(docs, "weights"), roots.getValue(root).associate { it.storagePath to weight })
     }
     val saved = mutableMapOf<String, Map<String, Double>>()
     try {

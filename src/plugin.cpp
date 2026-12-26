@@ -29,6 +29,7 @@
 #include "statistics_files.h"
 #include "statistics_window.h"
 #include "weight_storage.h"
+#include "relocation.h"
 #include "track_table.h"
 #include "resource.h"
 #include "monitor.h"
@@ -182,6 +183,15 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
     std::recursive_mutex mutex_;
     ignorant::Weights weights_;
     ignorant::WeightStorage storage_;
+    ignorant::Relocations relocations_;
+    std::string library_key(IAIMPPlaylistItem* item) const {
+        return relocations_.resolve(track_key(item));
+    }
+    void scan_locations() {
+        if (profile_dir_.empty()) return;
+        try { relocations_.scan(profile_dir_ / L"track-locations.tsv", storage_.roots()); }
+        catch (const std::exception& e) { log_.write("relocation.error", e.what()); }
+    }
     std::vector<std::filesystem::path> music_folders_;
     std::wstring storage_error_;
     Ref<IAIMPPlaylist> editor_playlist_;
@@ -500,6 +510,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         try { next.configure(roots,"IgnorantShuffle.weights.tsv",statistics_origin_); adjustment_storage_.configure(next.roots(),statistics_origin_); }
         catch (const std::exception& error) { storage_error_ = from_utf8(error.what()); request_monitor_update(); throw; }
         storage_ = std::move(next); music_folders_ = storage_.roots(); storage_error_.clear();
+        scan_locations();
         statistics_.configure(statistics_origin_,profile_dir_/L"statistics-cache",music_folders_);statistics_.poll(true);
         save_preferences(); changed(); refresh_cooldown_preview(); update_monitor();
         log_.write("storage.configure", "music_roots=" + std::to_string(roots.size()));
@@ -533,7 +544,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         }
         if (!source->pass_path) {
             source->pass_path = std::make_shared<std::vector<std::string>>();
-            if (source->item) source->pass_path->push_back(track_key(source->item.get()));
+            if (source->item) source->pass_path->push_back(library_key(source->item.get()));
             source->pass_position = source->pass_path->size();
         }
     }
@@ -550,11 +561,11 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         if (!playlist) return;
         if (audible_) { ensure_pass(audible_, playlist); active_pass_ = audible_->pass; }
         else if (!active_pass_ || !same_object(active_pass_->playlist.get(), playlist.get())) active_pass_ = new_pass(playlist);
-        const auto key = track_key(item.get());
+        const auto key = library_key(item.get());
         if(counted_pass_!=active_pass_) {counted_pass_=active_pass_;counted_pass_end_=false;statistics_.counter("pass_started",key);}
         if (!key.empty()) active_pass_->played.insert(key);
         std::set<std::string> eligible;
-        for(int i=0;i<playlist->GetItemCount();++i){Ref<IAIMPPlaylistItem> entry;if(SUCCEEDED(playlist->GetItem(i,IID_IAIMPPlaylistItem,entry.out())) && entry){const auto k=track_key(entry.get());if(selection_weight(effective_weight(k).weight)>0)eligible.insert(k);}}
+        for(int i=0;i<playlist->GetItemCount();++i){Ref<IAIMPPlaylistItem> entry;if(SUCCEEDED(playlist->GetItem(i,IID_IAIMPPlaylistItem,entry.out())) && entry){const auto k=library_key(entry.get());if(selection_weight(effective_weight(k).weight)>0)eligible.insert(k);}}
         if(!counted_pass_end_ && !eligible.empty() && std::all_of(eligible.begin(),eligible.end(),[&](const auto& k){return active_pass_->played.count(k)>0;})){counted_pass_end_=true;statistics_.counter("pass_completed",key);}
         log_.write("shuffle.finite.played", "count=" + std::to_string(active_pass_->played.size()) + " track=" + key);
     }
@@ -576,7 +587,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         auto node = source;
         for (std::size_t depth = 0; node && node != audible_ && depth < 256; ++depth) {
             if (!node->item || !node->planned) break;
-            pending.push_back(track_key(node->item.get()));
+            pending.push_back(library_key(node->item.get()));
             if (node->started) break; // A prepared/manual/Previous playback boundary.
             node = node->previous.lock();
         }
@@ -594,7 +605,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         for (int i = 0; i < playlist->GetItemCount(); ++i) {
             Ref<IAIMPPlaylistItem> item;
             if (FAILED(playlist->GetItem(i, IID_IAIMPPlaylistItem, item.out())) || !item) continue;
-            const auto key = track_key(item.get());
+            const auto key = library_key(item.get());
             if (key.empty()) continue;
             keys.push_back(key);
         }
@@ -645,7 +656,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         std::lock_guard<std::recursive_mutex> lock(mutex_);
         auto current = current_track();
         if (!current) throw std::runtime_error("No track is currently playing.");
-        const auto key = track_key(current.get());
+        const auto key = library_key(current.get());
         set_track_weight(key, weight);
         update_monitor();
     }
@@ -664,7 +675,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         changed(false, false);
         choose_next(source, playlist, previous_choice ? previous_choice->item : Ref<IAIMPPlaylistItem>{}, true);
         count_next_roll(source);
-        statistics_.counter("reroll",track_key(current.get()));
+        statistics_.counter("reroll",library_key(current.get()));
         if (queue_) queue_->NotifyChanged(static_cast<IAIMPExtensionPlaybackQueue*>(this));
         request_monitor_update();
         update_monitor();
@@ -685,14 +696,14 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         state.notice = preferences_error_.empty() ? L"Minimum eligible weight: " + weight_text(minimum_weight_) + L". AIMP's manual queue and repeat settings can take priority." : preferences_error_;
         if (!log_.error().empty()) state.notice = L"Logging unavailable: " + from_utf8(log_.error());
         auto current = current_track();
-        state.can_set_weight = current && storage_.target(track_key(current.get())).has_value();
+        state.can_set_weight = current && storage_.target(library_key(current.get())).has_value();
         state.can_reroll = weighted_active() && current && !awaiting_stream_start_;
         state.current_track = current ? track_label(current.get()) : L"Nothing playing";
         if (current) state.current_key = wide(string_property(current.get(), AIMP_PLAYLISTITEM_PROPID_FILENAME).get());
         std::wostringstream weight;
         if (current) {
             try {
-                const auto key = track_key(current.get());
+                const auto key = library_key(current.get());
                                 const auto actual = effective_weight(key);
                 const auto editing = effective_weight(key);
                 weight << L"Current weight: " << weight_summary(key);
@@ -934,13 +945,14 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         settings_window_.show(module,monitor_.handle(),page);
     }
     void statistics_tick(bool restarted=false) {
+        if (relocations_.changed()) scan_locations();
         statistics_.poll();if(!player_)return;
         ignorant::ListeningSample sample;sample.elapsed=static_cast<std::int64_t>(GetTickCount64());sample.wall=ignorant::statistics_wall();sample.day=ignorant::statistics_day();
         const auto seconds=static_cast<std::time_t>(sample.wall/1000);std::tm day{};localtime_s(&day,&seconds);day.tm_hour=day.tm_min=day.tm_sec=0;day.tm_isdst=-1;sample.day_start_wall=static_cast<std::int64_t>(std::mktime(&day))*1000;
         const int state=player_->GetState();
         if(state==AIMP_PLAYER_STATE_STOPPED && !restarted && GetTickCount64()<=manual_switch_until_)return;
         sample.playing=state==AIMP_PLAYER_STATE_PLAYING;sample.stopped=state==AIMP_PLAYER_STATE_STOPPED;
-        auto current=current_track();std::string key=current?track_key(current.get()):"";
+        auto current=current_track();std::string key=current?library_key(current.get()):"";
         double position=0,duration=0;float volume=0;
         if(!sample.stopped && (FAILED(player_->GetPosition(&position)) || !std::isfinite(position) || position<0 || position>1e9)){statistics_.pause(!statistics_.collecting);cooldown_observer_.gap();return;}
         sample.position=static_cast<std::int64_t>(position*1000);
@@ -960,7 +972,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         data.records=statistics_.records();data.options=statistics_.options;data.collecting=statistics_.collecting;data.status=statistics_.status;data.logs=log_.tail();data.finite=weighted_active() && cycle_mode();
         data.sum_device_rolls=sum_device_rolls_;
         auto playlist=playlist_for(current_track().get());
-        if(playlist)for(int i=0;i<playlist->GetItemCount();++i){Ref<IAIMPPlaylistItem> item;if(SUCCEEDED(playlist->GetItem(i,IID_IAIMPPlaylistItem,item.out())) && item){const auto key=track_key(item.get());data.library.insert(statistics_.identity(key));if(selection_weight(effective_weight(key).weight)>0 && (!active_pass_ || !active_pass_->played.count(key)))++data.pass_remaining;}}
+        if(playlist)for(int i=0;i<playlist->GetItemCount();++i){Ref<IAIMPPlaylistItem> item;if(SUCCEEDED(playlist->GetItem(i,IID_IAIMPPlaylistItem,item.out())) && item){const auto key=library_key(item.get());data.library.insert(statistics_.identity(key));if(selection_weight(effective_weight(key).weight)>0 && (!active_pass_ || !active_pass_->played.count(key)))++data.pass_remaining;}}
         if(active_pass_)data.pass_heard=active_pass_->played.size();return data;
     }
     void show_statistics(int page=0) {
@@ -1163,7 +1175,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         const auto cached = source->next.lock();
         if (!reroll && target && cached && source->end_action == action && cached->pass && cached->pass != source->pass &&
             same_object(cached->playlist.get(), target.get()) && playlist_for(cached->item.get()) &&
-            effective_weight(track_key(cached->item.get())).weight >= minimum_weight_) {
+            effective_weight(library_key(cached->item.get())).weight >= minimum_weight_) {
             source->decision = cached->incoming_decision; return cached;
         }
         source->end_action = action; source->next.reset();
@@ -1185,7 +1197,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
             Ref<IAIMPPlaylistItem> item;
             if (FAILED(playlist->GetItem(i, IID_IAIMPPlaylistItem, item.out())) || !item) continue;
             // AIMP checks PLAYINGSWITCH itself; SDK forbids filtering it here.
-            const auto key = track_key(item.get());
+            const auto key = library_key(item.get());
             if (key.empty()) continue;
             items.push_back(std::move(item));
             keys.push_back(key);
@@ -1218,7 +1230,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         }
         items.resize(kept); keys.resize(kept); probabilities.resize(kept);
         if (avoid) {
-            const auto old_key = track_key(avoid.get());
+            const auto old_key = library_key(avoid.get());
             bool alternative = false;
             for (std::size_t i = 0; i < items.size(); ++i) if (probabilities[i] > 0 && keys[i] != old_key) alternative = true;
             if (alternative) {
@@ -1410,11 +1422,11 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
             for (int i = 0; i < playlist->GetItemCount(); ++i) {
                 Ref<IAIMPPlaylistItem> item;
                 if (FAILED(playlist->GetItem(i, IID_IAIMPPlaylistItem, item.out())) || !item) continue;
-                const auto key = track_key(item.get());
+                const auto key = library_key(item.get());
                 if (key.empty()) continue;
                 tracks.push_back(key);
                 auto label = track_label(item.get());
-                const auto path = from_utf8(key);
+                const auto path = from_utf8(track_key(item.get()));
                 if (label == path && key.find("://") == std::string::npos) label = std::filesystem::path(path).filename().wstring();
                 labels[label].emplace_back(rows.size(), i);
                 rows.push_back({std::move(label), path, {}, 0, 0});
@@ -1444,7 +1456,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         }
         track_table_.sort(rows);
         tracks.clear();
-        for (const auto& row : rows) tracks.push_back(utf8(row.path));
+        for (const auto& row : rows) tracks.push_back(relocations_.resolve(utf8(row.path)));
         std::vector<int> selected;
         std::vector<int> remapped(old_tracks.size(), -1);
         if (preserve) {
@@ -1670,6 +1682,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
         if (id == IDOK || id == IDCANCEL) { ShowWindow(settings_window_.handle(),SW_HIDE); return; }
         if (id == IDC_REFRESH) {
             storage_.reload();
+            scan_locations();
             adjustment_storage_.configure(storage_.roots(),statistics_origin_);
             check_shared_settings();
             changed();refresh_cooldown_preview();refresh(window);update_monitor();
@@ -1770,7 +1783,7 @@ public:
             if(source_playlist)for(int i=0;i<source_playlist->GetItemCount();++i) {
                 Ref<IAIMPPlaylistItem> item;
                 if(SUCCEEDED(source_playlist->GetItem(i,IID_IAIMPPlaylistItem,item.out())) && item) {
-                    const auto candidate=track_key(item.get());
+                    const auto candidate=library_key(item.get());
                     if(statistics_.identity(candidate)==statistics_.identity(absolute)){key=candidate;break;}
                 }
             }
@@ -1779,7 +1792,7 @@ public:
                 auto playlist=playlist_for(nullptr);
                 if(playlist)for(int i=0;i<playlist->GetItemCount();++i) {
                     Ref<IAIMPPlaylistItem> item;
-                    if(SUCCEEDED(playlist->GetItem(i,IID_IAIMPPlaylistItem,item.out())) && item)learning_keys_.push_back(track_key(item.get()));
+                    if(SUCCEEDED(playlist->GetItem(i,IID_IAIMPPlaylistItem,item.out())) && item)learning_keys_.push_back(library_key(item.get()));
                 }
                 if(std::find(learning_keys_.begin(),learning_keys_.end(),key)==learning_keys_.end())learning_keys_.push_back(key);
                 const auto mean=statistics_.mean(learning_keys_);
@@ -1848,13 +1861,14 @@ public:
             load_preferences();
             try { storage_.configure(music_folders_,"IgnorantShuffle.weights.tsv",statistics_origin_); adjustment_storage_.configure(storage_.roots(),statistics_origin_); }
             catch (const std::exception& error) { storage_error_ = from_utf8(error.what()); log_.write("storage.error", error.what()); }
+            scan_locations();
             statistics_.configure(statistics_origin_,profile_dir_/L"statistics-cache",music_folders_);statistics_.poll(true);
             try{reload_shared_settings();}catch(const std::exception& e){preferences_error_=from_utf8(e.what());log_.write("settings.shared.error",e.what());}
             save_preferences();
             // Loading the plugin during playback must also cool down the track
             // already playing, even though we missed its stream-start event.
             if (auto current = current_track()) {
-                const auto key = track_key(current.get());
+                const auto key = library_key(current.get());
                 if (!key.empty() && !cooldown_qualified_only_) recent_tracks_.push_back(key);
                 commit_finite_start(current);
             }
@@ -1880,6 +1894,7 @@ public:
     HRESULT WINAPI Finalize() override {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
         shutting_down_ = true;
+        relocations_.close();
         install_requested_ = false; updater_.stop();
         if (hooked_ && messages_) messages_->Unhook(static_cast<IAIMPMessageHook*>(this));
         hooked_ = false;
@@ -1918,10 +1933,11 @@ public:
             if (message == AIMP_MSG_EVENT_TERMINATING) { shutting_down_ = true; statistics_.finish();settings_window_.destroy();statistics_window_.destroy();monitor_.destroy(); return; }
             if (message == AIMP_MSG_EVENT_LOADED) { open_monitor(); return; }
             if (message == AIMP_MSG_EVENT_STREAM_START) {
+                if (relocations_.changed()) scan_locations();
                 playlist_completed_ = false;
                 auto started = prepared_track_ ? prepared_track_ : current_track();
                 if (started) {
-                    const auto key = track_key(started.get());
+                    const auto key = library_key(started.get());
                     if (!key.empty()) {
                         if (!cooldown_qualified_only_) recent_tracks_.push_back(key);
                         if (recent_tracks_.size() > 10000) recent_tracks_.pop_front();
@@ -1934,7 +1950,7 @@ public:
                 awaiting_stream_start_ = false;
                 count_next_roll(audible_);
                 statistics_tick(true);
-                if(audible_ && audible_->incoming_fallback)statistics_.counter("cooldown_fallback",track_key(started.get()));
+                if(audible_ && audible_->incoming_fallback)statistics_.counter("cooldown_fallback",library_key(started.get()));
                 selected_replay_=selected_automatic_=false;manual_switch_until_=0;manual_backward_=false;
                 log_.write("playback.commit", "context=" + context_id(audible_));
                 flush_queue_refresh();
@@ -1997,7 +2013,7 @@ public:
             auto source = source_for(current, flags, playlist);
             auto previous = source ? source->previous.lock() : nullptr;
             if (!previous || !previous->item) return handled({}, output);
-            if (effective_weight(track_key(previous->item.get())).weight < minimum_weight_) return handled({}, output);
+            if (effective_weight(library_key(previous->item.get())).weight < minimum_weight_) return handled({}, output);
             // Re-resolve membership so deleted items cannot be returned from history.
             if (!playlist_for(previous->item.get())) return handled({}, output);
             log_.write("queue.previous.choice", "source=" + context_id(source) + " previous=" + context_id(previous));

@@ -1,0 +1,174 @@
+#pragma once
+#include "weights.h"
+#include <windows.h>
+#include <algorithm>
+#include <memory>
+#include <set>
+
+namespace ignorant {
+// A private index. The ledger and all device journals continue using the first
+// path. Physical paths are only used for playback and display.
+class Relocations {
+    struct Less {
+        bool operator()(const std::wstring& a, const std::wstring& b) const {
+            return _wcsicmp(a.c_str(), b.c_str()) < 0;
+        }
+    };
+    std::map<std::wstring, std::string, Less> aliases_;
+    std::vector<HANDLE> watches_;
+    std::vector<std::filesystem::path> indexed_roots_;
+    std::map<std::string, std::vector<std::string>> inventory_;
+public:
+    Relocations() = default;
+    Relocations(const Relocations&) = delete;
+    Relocations& operator=(const Relocations&) = delete;
+    ~Relocations() { close(); }
+    void close() {
+        for (auto watch : watches_) FindCloseChangeNotification(watch);
+        watches_.clear();
+    }
+    bool changed() const {
+        for (auto watch : watches_)
+            if (WaitForSingleObject(watch, 0) == WAIT_OBJECT_0) return true;
+        return false;
+    }
+    std::string resolve(const std::string& path) const {
+        if (aliases_.empty() || path.find("://") != std::string::npos) return path;
+        auto found = aliases_.find(std::filesystem::u8path(path).lexically_normal().wstring());
+        return found == aliases_.end() ? path : found->second;
+    }
+    void scan(const std::filesystem::path& cache, const std::vector<std::filesystem::path>& roots) {
+        namespace fs = std::filesystem;
+        close();
+        if (roots.empty()) { aliases_.clear(); inventory_.clear(); indexed_roots_.clear(); return; }
+        for (const auto& root : roots) {
+            auto watch = FindFirstChangeNotificationW(root.c_str(), TRUE,
+                FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
+            if (watch != INVALID_HANDLE_VALUE) watches_.push_back(watch);
+        }
+        std::map<std::string, std::vector<std::string>> current;
+        std::map<std::string, std::string> signatures;
+        std::map<std::string, size_t> counts;
+        static const std::set<std::wstring, Less> audio = {
+            L".mp3",L".flac",L".m4a",L".aac",L".ogg",L".opus",L".wav",L".wma",L".ape",
+            L".alac",L".wv",L".aiff",L".aif",L".dsf",L".dff",L".mka",L".mpc",L".tak",L".tta",L".ofr",L".ac3"
+        };
+        // Fetch IDs in directory batches. Opening every audio file on a
+        // playback callback is particularly expensive on network drives.
+        using Directory = std::unique_ptr<void, decltype(&CloseHandle)>;
+        std::vector<fs::path> pending = roots;
+        alignas(FILE_ID_BOTH_DIR_INFO) unsigned char buffer[32768];
+        while (!pending.empty()) {
+            const auto directory = std::move(pending.back());
+            pending.pop_back();
+            auto raw = CreateFileW(directory.c_str(), FILE_LIST_DIRECTORY,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+            if (raw == INVALID_HANDLE_VALUE) continue;
+            Directory handle(raw, CloseHandle);
+            BY_HANDLE_FILE_INFORMATION info{};
+            if (!GetFileInformationByHandle(raw, &info)) continue;
+            auto volume = std::to_string(info.dwVolumeSerialNumber);
+            while (GetFileInformationByHandleEx(raw, FileIdBothDirectoryInfo, buffer, sizeof(buffer))) {
+                DWORD offset = 0;
+                for (;;) {
+                    auto entry = reinterpret_cast<const FILE_ID_BOTH_DIR_INFO*>(buffer + offset);
+                    std::wstring name(entry->FileName, entry->FileNameLength / sizeof(wchar_t));
+                    if (!(entry->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && name != L"." && name != L"..") {
+                        auto path = directory / name;
+                        if (entry->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) pending.push_back(path);
+                        else if (entry->FileId.QuadPart && audio.count(path.extension().wstring())) {
+                            auto id = volume + "-" + std::to_string(entry->FileId.QuadPart) + "-"
+                                + std::to_string(entry->CreationTime.QuadPart);
+                            auto file = path.u8string();
+                            current[id].push_back(file);
+                            if (entry->EndOfFile.QuadPart > 0 && entry->LastWriteTime.QuadPart > 0) {
+                                auto signature = std::to_string(entry->EndOfFile.QuadPart) + ":" +
+                                    std::to_string(entry->LastWriteTime.QuadPart) + ":" + path.filename().u8string();
+                                signatures[file] = signature;
+                                ++counts[signature];
+                            }
+                        }
+                    }
+                    if (!entry->NextEntryOffset) break;
+                    offset += entry->NextEntryOffset;
+                }
+            }
+            if (GetLastError() != ERROR_NO_MORE_FILES)
+                throw std::runtime_error("Unable to list track identities in " + directory.u8string());
+        }
+        // Journal publication also triggers file-name notifications.
+        if (roots == indexed_roots_ && inventory_ == current) return;
+        Weights saved, next;
+        saved.load(cache);
+        // Volume + file index survives moves. Creation time guards against ID
+        // reuse. Multiple hard links must never be collapsed to one identity.
+        std::map<std::string, std::vector<std::string>> old, old_signatures;
+        std::set<std::wstring, Less> reserved;
+        std::map<std::wstring, std::pair<std::string, std::string>, Less> locations;
+        std::map<std::string, std::string> last_path, saved_rows;
+        auto configured = [&](const fs::path& path) {
+            for (const auto& root : roots) {
+                auto relative = path.lexically_relative(root);
+                if (!relative.empty() && *relative.begin() != L"..") return true;
+            }
+            return false;
+        };
+        for (const auto& pair : saved.entries()) {
+            const auto split = pair.first.find('|');
+            if (split == std::string::npos) throw std::runtime_error("Invalid track identity index");
+            const auto end = pair.first.find('|', split + 1);
+            if (end == std::string::npos) throw std::runtime_error("Invalid track identity row");
+            auto key = pair.first.substr(split + 1, end - split - 1);
+            const auto tail = pair.first.find('|', end + 1);
+            if (tail == std::string::npos) throw std::runtime_error("Invalid track identity signature");
+            auto physical = pair.first.substr(end + 1, tail - end - 1);
+            auto signature = pair.first.substr(tail + 1);
+            auto id = pair.first.substr(0, split);
+            auto path = fs::u8path(key);
+            if (!path.is_absolute() || path.lexically_normal() != path) throw std::runtime_error("Invalid track identity path");
+            if (!configured(fs::u8path(physical)) || !configured(path)) { next.set(pair.first, 0); continue; }
+            old[id].push_back(key);
+            saved_rows[key] = pair.first;
+            if (!signature.empty() && !current.count(id)) old_signatures[signature].push_back(key);
+            locations[fs::u8path(physical).wstring()] = {id, key};
+            last_path[key] = physical;
+            reserved.insert(path.wstring());
+        }
+        decltype(aliases_) aliases;
+        std::set<std::string> claimed;
+        for (const auto& [id, paths] : current) {
+            const auto& previous = old[id];
+            for (const auto& path : paths) {
+                auto key = path;
+                auto physical = fs::u8path(path).wstring();
+                auto same = locations.find(physical);
+                auto& signature = signatures[path];
+                const auto candidates = old_signatures.find(signature);
+                if (paths.size() == 1 && previous.size() == 1) key = previous.front();
+                else if (same != locations.end() &&
+                         (same->second.first == id || !current.count(same->second.first))) {
+                    // A tag editor can replace the file without changing its name.
+                    key = same->second.second;
+                } else if (previous.empty() && paths.size() == 1 && same == locations.end() &&
+                           candidates != old_signatures.end() && candidates->second.size() == 1 &&
+                           counts[signature] == 1 && !fs::exists(fs::u8path(last_path.at(candidates->second.front())))) {
+                    // Cross-volume copy/delete: require a unique filename, byte
+                    // size and exact last-write timestamp, and a missing source.
+                    key = candidates->second.front();
+                } else if (reserved.count(physical)) key += ".ignorant-" + id;
+                claimed.insert(key);
+                next.set(id + "|" + key + "|" + path + "|" + signature, 0);
+                if (key != path) aliases.emplace(physical, key);
+            }
+        }
+        for (const auto& [id, keys] : old)
+            if (!current.count(id)) for (const auto& key : keys)
+                if (!claimed.count(key)) next.set(saved_rows.at(key), 0);
+        if (next.entries() != saved.entries()) next.save(cache);
+        aliases_ = std::move(aliases);
+        indexed_roots_ = roots;
+        inventory_ = std::move(current);
+    }
+};
+}

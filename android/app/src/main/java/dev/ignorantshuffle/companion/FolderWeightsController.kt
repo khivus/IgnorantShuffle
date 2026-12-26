@@ -37,7 +37,7 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
             try {
                 val saved = store.load()
                 handler.post { config = saved.first; files = saved.second; matcher = LibraryMatcher(files, config) }
-                complete(Snapshot(saved.first, saved.second, readRoots(saved.first), "Music folders loaded", checkCopies = true))
+                complete(refresh(saved.first, saved.second, false, "Music folders loaded"))
             } catch (e: Exception) { failed("Load music folders", e) }
         }
     }
@@ -106,7 +106,7 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         val file = matcher.file(match) ?: return match.description
         val members = matcher.groups.members(file)
         if (members.size == 1) return fileLabel(file)
-        val weights = members.mapNotNull { values[it.root]?.get(it.path) }.distinct()
+        val weights = members.mapNotNull { values[it.storageRoot]?.get(it.storagePath) }.distinct()
         val conflict = if (weights.size > 1) " · using lowest saved weight ${weights.min()}" else ""
         val label = if (match.groupOnly) "Shared weight" else fileLabel(file) + " · shared weight"
         return "$label (${members.size} files)$conflict"
@@ -207,20 +207,27 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         val next = config.copy(roots = config.roots.filter { it.uri != root.uri } + root, transferRoot = root.uri)
         val allFiles = files.filter { it.root != root.uri } + indexed
         val weights = DeviceValues.effective(DeviceValues.read(store.documents(uri), "weights"))
-        store.save(next, allFiles)
-        Snapshot(next, allFiles, values + (root.uri to weights), "Music folder added", checkCopies = true)
+        val (updated, relocated) = reconcileLocations(next, files, allFiles)
+        store.save(updated, relocated)
+        Snapshot(updated, relocated, values + (root.uri to weights), "Music folder added", checkCopies = true)
+    }
+    private fun refresh(current: FolderConfig, previous: List<LibraryFile>, rescan: Boolean, note: String): Snapshot {
+        val scanned = current.roots.flatMap { root ->
+            store.scan(Uri.parse(root.uri), if (rescan) emptyList() else previous) { count ->
+                handler.post { status = "Indexing ${root.label}: $count audio files" }
+            }
+        }
+        val (next, indexed) = reconcileLocations(current, previous, scanned)
+        val weights = readRoots(next)
+        if (current != next || previous != indexed) store.save(next, indexed)
+        return Snapshot(next, indexed, weights, note, checkCopies = true)
     }
     fun reload(rescan: Boolean = false) {
         // onResume can run before the initial load posts its result to the main
         // thread. That load already reads the files; do not start a second one.
         if (busy || config.roots.isEmpty()) return
         launch(if (rescan) "Reindexing music folders" else "Reloading weights") {
-            val indexed = if (rescan) config.roots.flatMap { store.scan(Uri.parse(it.uri)) { count ->
-                handler.post { status = "Indexing ${it.label}: $count audio files" }
-            } } else files
-            val weights = readRoots(config)
-            if (rescan) store.save(config, indexed)
-            Snapshot(config, indexed, weights, if (rescan) "Music folders reindexed" else "Weights reloaded", checkCopies = true)
+            refresh(config, files, rescan, if (rescan) "Music folders reindexed" else "Weights reloaded")
         }
     }
     fun selectTransferRoot(root: String) = launch("Selecting import/export folder") {
@@ -229,8 +236,11 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         Snapshot(next, files, values, "Import/export folder selected")
     }
     fun removeRoot(root: String) = launch("Removing music folder") {
-        val next = config.copy(roots = config.roots.filter { it.uri != root })
-        val remaining = files.filter { it.root != root }
+        val next = config.copy(roots = config.roots.filter { it.uri != root },
+            missing = config.missing.filter { it.root != root && it.storageRoot != root })
+        val remaining = files.filter { it.root != root }.map {
+            if (it.storageRoot == root) it.copy(originalRoot = null, originalPath = null) else it
+        }
         store.save(next, remaining)
         Snapshot(next, remaining, values - root, "Folder removed; its weights file was kept")
     }

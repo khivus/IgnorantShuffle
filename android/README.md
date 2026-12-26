@@ -223,7 +223,8 @@ Use **Music folders > Music-folder weights > Import weights / Export weights**. 
 several roots, select the source/destination using the radio choices above these
 buttons. With one root, its name is displayed directly. Import replaces that
 root's effective weights. Export saves the combined weights in a regular TSV. Reload after syncing from your
-PC. Reindex after changing the music library. **Remove music root** asks for
+PC. Returning to the app checks for moved tracks automatically. Use **Reindex
+files** to force a fresh scan. **Remove music root** asks for
 confirmation; Cancel retains its assignment and index. Confirming removal keeps
 the music and weights files, but adding that root again requires indexing. See the
 [shared-folder guide](../docs/shared-music-folder.md) for setup and recovery.

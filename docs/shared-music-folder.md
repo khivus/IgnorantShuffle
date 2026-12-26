@@ -28,8 +28,32 @@ On Android, both buttons are in **Music folders > Music-folder weights**, beside
 root controls. With multiple roots, use the radio choices to select the desired
 root before transferring. Files from different roots remain
 separate even if their relative song paths are identical. Unmatched songs use
-the configured default weight until linked. Changing a filename or relative path
-requires changing its weight entry or assigning the weight again.
+the configured default weight until linked.
+
+## Moving music
+
+Let each device finish indexing the original files before reorganizing your
+library. You can rename a folder, move a whole album or move a single track
+between indexed folders. Keep the original and destination music roots
+configured. If the root itself changes, update its location or grant access
+again. Update stale AIMP playlist entries so AIMP can open the new files.
+
+- Windows checks at startup, when reloading roots and when Windows reports
+  file or folder name changes. It follows the file ID on the same volume.
+  For a copy followed by deletion, the old file must be gone and the filename,
+  size and exact modification time must uniquely match.
+- Android checks at startup, on return to the app and when reloading weights.
+  It matches size and a SHA-256 fingerprint of samples from the beginning,
+  middle and end. **Reindex files** forces a fresh read. A provider that
+  cannot supply the size or readable samples may prevent recognition.
+
+The index is private to each installation. Recognized tracks keep their
+original root and relative key in exports, weight edits, adjustments and
+listening records. This keeps earlier plays and new plays together without
+rewriting other devices' records. Android file links follow that same key.
+A new installation with no pre-move index cannot reconstruct those mappings.
+Ambiguous moves may stay unlinked. An ordinary copy keeps a separate
+identity, subject to Android's existing identical-copy sharing settings.
 
 For provider/file errors, restore access or fix the file and reload. If only a
 `.bak` survives, restore it to the original filename first. Removing a root
@@ -81,7 +105,7 @@ Windows **Reload / sync**, normal shutdown and Android background/disconnect
 flushes publish pending changes immediately. Pending observations survive unavailable roots in a
 private local cache. Android migrates its existing private history when tracks
 can be linked to files; unlinked history stays pending until linked. Removing a
-root never deletes its files. Renaming/moving music changes its track identity.
+root never deletes its files.
 
 **Pause collection** pauses this device only. Other devices' imported totals can
 still change. The pause choice stays local. Learning options can use device or

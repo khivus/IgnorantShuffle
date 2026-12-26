@@ -18,6 +18,60 @@ class PortableStatisticsTest {
         override fun rename(id: String,name: String): String {check(name !in files);files[name]=requireNotNull(files.remove(id));return name}
         override fun delete(id: String) {check(files.remove(id)!=null)}
     }
+    @Test fun movedTrackKeepsLinksWeightsAndOneHistoryAcrossRepeatedMoves() {
+        val docs = Documents()
+        val root = "music"
+        val file = LibraryFile("Artist/Track.flac", "content://old", "Track", "Artist", root, 100, sample = "unique")
+        val config = FolderConfig(listOf(MusicRoot(root, "Music"), MusicRoot("second", "Second")),
+            links = mapOf("row" to file.id), groups = mapOf(file.id to ""))
+        val (after, moved) = reconcileLocations(config, listOf(file),
+            listOf(file.copy(path = "Renamed/Track.flac", uri = "content://new")))
+        val (gap, _) = reconcileLocations(after, moved, emptyList())
+        val (next, files) = reconcileLocations(gap, emptyList(),
+            listOf(file.copy(root = "second", path = "single.flac", uri = "content://single")))
+        val matcher = LibraryMatcher(files, next)
+        val match = matcher.match("row", null, "", "", next.links)
+        assertEquals("single.flac", match.path)
+        assertEquals(file.id, matcher.file(match)?.id)
+        assertEquals("", next.groups[files.single().id])
+        val key = matcher.canonical(match)
+        assertEquals(file.path, key.path)
+        assertEquals(root, key.root)
+        val weights = editCopies(files, 0.0, "android") { assertEquals(root, it); docs }
+        assertEquals(0.0, matcher.groups.weight(files.single(), weights)!!, 0.0)
+        val dir = Files.createTempDirectory("relocated").toFile()
+        try {
+            val store = SharedStatisticsStore(dir, "android")
+            store.configure(listOf(StatisticsRoot(root, docs))) { _,_,_ -> key }
+            val first = play().copy(key = PortableStatistics.identity(root, file.path))
+            store.sync(listOf(first), true)
+            val records = store.sync(listOf(first, play("after").copy(key = "row")), true)
+            assertEquals(setOf(first.key), records.map { it.key }.toSet())
+            assertEquals(2L, records.sumOf { it.plays }.toLong())
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun samplesRejectShortReadsAndAmbiguousMovesDoNotStealLinks() {
+        val bytes = ByteArray(60000) { it.toByte() }
+        val sample = relocationSample(60000, bytes.inputStream())
+        assertNotNull(sample)
+        assertNull(relocationSample(60001, bytes.inputStream()))
+        bytes[30000]++
+        assertNotEquals(sample, relocationSample(60000, bytes.inputStream()))
+        val file = LibraryFile("old.mp3", "content://old", "Song", "", "music", 60000, sample = sample)
+        val config = FolderConfig(listOf(MusicRoot("music", "Music")))
+        val copy = file.copy(path = "copy.mp3")
+        val other = file.copy(path = "other.mp3")
+        for (scanned in listOf(listOf(file, copy), listOf(other, copy), listOf(copy.copy(sample = null)))) {
+            val (_, indexed) = reconcileLocations(config, listOf(file), scanned)
+            assertEquals(scanned.map { it.id }, indexed.map { it.id })
+        }
+        val (_, moved) = reconcileLocations(config, listOf(file), listOf(copy))
+        val (_, reused) = reconcileLocations(config, moved, listOf(file.copy(sample = "different"), copy))
+        assertEquals(file.id, reused.last().id)
+        assertNotEquals(file.id, reused.first().id)
+    }
+
     @Test fun cppGoldenFileAndUnicodeRoundTrip() {
         val text=requireNotNull(javaClass.classLoader?.getResource("portable-statistics.tsv")).readText(Charsets.UTF_8)
         val ledger=PortableStatistics.parse(text)

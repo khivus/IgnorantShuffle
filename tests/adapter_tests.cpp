@@ -1796,6 +1796,7 @@ struct PluginChecks {
         Player player;player.current=&first;player.observable=true;PlaybackQueue queue;Plugin plugin;
         plugin.profile_dir_=directory;plugin.preferences_file_=directory/L"preferences.ini";plugin.load_preferences();
         plugin.playlists_=query<IAIMPServicePlaylistManager>(&manager,IID_IAIMPServicePlaylistManager);plugin.messages_=query<IAIMPServiceMessageDispatcher>(&messages,IID_IAIMPServiceMessageDispatcher);plugin.player_=query<IAIMPServicePlayer>(&player,IID_IAIMPServicePlayer);plugin.queue_=query<IAIMPServicePlaybackQueue2>(&queue,IID_IAIMPServicePlaybackQueue2);
+        std::ofstream(root/L"first.flac") << "audio";
         plugin.set_storage({root});plugin.statistics_.options.smart=true;plugin.statistics_.options.balance=true;plugin.statistics_.options.balance_strength=.5;plugin.statistics_.options_changed();plugin.save_preferences();
         plugin.statistics_tick();plugin.statistics_tick();check(plugin.statistics_.records().empty(),"Duplicate playback callbacks cannot invent time");
         QueueOutput output;plugin.GetNext(&first,AIMP_PLAYBACKQUEUE_FLAGS_START_FROM_ITEM,&output);
@@ -1818,6 +1819,13 @@ struct PluginChecks {
         check(!plugin.learning_notice_.empty() && plugin.learning_notice_.find(L"weight ")!=std::wstring::npos && plugin.learning_notice_.find(L" to ")!=std::wstring::npos,"Observed learning reports weight amounts in the main panel");
         plugin.statistics_.counter("reroll",track_key(&first));plugin.statistics_.finish();
         check(ignorant::summarize(plugin.statistics_.records()).plays==1,"Windows observed half-duration qualification");
+        std::filesystem::create_directory(root/L"Album");
+        std::filesystem::rename(root/L"first.flac",root/L"Album"/L"renamed.flac");
+        Track renamed((root/L"Album"/L"renamed.flac").wstring());
+        plugin.scan_locations();
+        check(plugin.statistics_.plays(plugin.library_key(&renamed))==1,"Moved track retains its qualified play");
+        std::filesystem::rename(root/L"Album"/L"renamed.flac",root/L"first.flac");
+        plugin.scan_locations();
         const std::vector<std::string> keys{track_key(&first),track_key(&second)};const auto mean=plugin.statistics_.mean(keys);
         check(plugin.learning_keys_.size()==keys.size(),"Ledger path separators do not duplicate the source in adjustment summaries");
         check(plugin.learned_weight(keys[0],mean)<plugin.learned_weight(keys[1],mean),"Synced play totals favor less-played tracks");

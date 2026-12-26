@@ -1052,7 +1052,7 @@ private fun FileLinkDialog(m: AimpController, track: Track, edit: (Track) -> Uni
                 }, enabled = m.ready(), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (sharing) {
-                            val saved = m.folder.values[file.root]?.get(file.path)
+                            val saved = m.folder.values[file.storageRoot]?.get(file.storagePath)
                             val size = m.folder.groupSize(file)
                             Text((if (file.id in selected) "☑ Selected" else "☐ Select") +
                                 " · ${saved?.let { "Weight $it" } ?: "Default"}" +
