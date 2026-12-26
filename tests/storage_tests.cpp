@@ -85,6 +85,33 @@ int main() {
                 "Two possible destinations are ambiguous");
         }
 #endif
+#ifdef _WIN32
+        {
+            auto root = fixture / "phone", cache = fixture / "phone-index.tsv";
+            fs::create_directories(root / "new");
+            auto source = root / "old.wav", dest = root / "new" / "renamed.wav";
+            write(source, "abc");
+            Relocations index;
+            index.scan(cache, {root}, "desktop");
+            write(dest, "abc");
+            index.scan(cache, {root}, "desktop");
+            check(index.resolve(dest.u8string()) == dest.u8string(), "Live copies stay separate");
+            fs::remove(source);
+            index.scan(cache, {root}, "desktop");
+            auto hint = root / "IgnorantShuffle.moves.phone.tsv";
+            write(hint, "3\tnew/renamed.wav|old.wav|" + std::string(64, '0') + "\n");
+            index.scan(cache, {root}, "desktop");
+            check(index.resolve(dest.u8string()) == dest.u8string(), "Ignore incorrect Android sample");
+            auto time = fs::last_write_time(hint);
+            write(hint, "3\tnew/renamed.wav|old.wav|ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n");
+            fs::last_write_time(hint, time + std::chrono::seconds(2));
+            index.scan(cache, {root}, "desktop");
+            check(index.resolve(dest.u8string()) == source.u8string(), "Late Android move recovers original key");
+            Relocations restarted;
+            restarted.scan(cache, {root}, "desktop");
+            check(restarted.resolve(dest.u8string()) == source.u8string(), "Android move survives restart");
+        }
+#endif
         Weights portable; portable.load(fs::u8path(PORTABLE_WEIGHTS_FIXTURE));
         check(portable.entries().size() == 4 && portable.get("Album/Excluded.flac") == 0 &&
             portable.get(u8"Музыка/Любимая песня.flac") == 25.125, "Windows/Android fixture preserves Unicode, zero and fractions.");

@@ -50,6 +50,7 @@ class RelocationDeviceTest : InstrumentationTestCase() {
         override fun delete(id: String) { check(File(root, id).delete()) }
     }
 
+    fun testAndroidFolderRename() = simulate("reverse")
     fun testCompletedMove() = simulate("complete")
     fun testDeletionFirst() = simulate("delete")
     fun testCreationFirst() = simulate("copy")
@@ -90,7 +91,10 @@ class RelocationDeviceTest : InstrumentationTestCase() {
         val dest = File(music, "Moved/Track.wav").apply { parentFile!!.mkdirs() }
         val audio = old.readBytes()
         if (order == "delete") { check(old.delete()); assertNull(scan()) }
-        dest.writeBytes(audio)
+        if (order == "reverse") {
+            check(dest.parentFile!!.delete())
+            check(old.parentFile!!.renameTo(dest.parentFile!!))
+        } else dest.writeBytes(audio)
         fun syncMoves() {
             val moves = "IgnorantShuffle.moves.windows.tsv"
             if (external) incoming.resolve(moves).copyTo(music.resolve(moves))
@@ -101,13 +105,16 @@ class RelocationDeviceTest : InstrumentationTestCase() {
             assertNull(scan())
             assertEquals(2, MusicFolderStore(context).load().second.map { it.id }.distinct().size)
         }
-        if (order != "delete") check(old.delete())
+        if (order != "delete" && order != "reverse") check(old.delete())
         if (order == "late") {
             assertEquals("Moved/Track.wav", scan()?.storagePath)
             syncMoves()
         }
         assertEquals(original, scan()?.storagePath)
         val (saved, files) = MusicFolderStore(context).load()
+        publishMoveHints(root, docs, "android", files)
+        val hints = readMoveHints(root, docs)
+        assertTrue(hints.contains(MoveHint(root, "Moved/Track.wav", original, audio.size.toLong())))
         val matcher = LibraryMatcher(files, saved)
         val linked = matcher.match("row", null, "", "", saved.links)
         assertEquals("Moved/Track.wav", linked.path)

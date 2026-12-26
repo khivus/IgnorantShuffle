@@ -1,6 +1,8 @@
 #pragma once
 #include "weights.h"
 #include <windows.h>
+#include <wincrypt.h>
+#include <fstream>
 #include <algorithm>
 #include <memory>
 #include <set>
@@ -16,6 +18,68 @@ class Relocations {
     };
     std::map<std::wstring, std::string, Less> aliases_;
     std::vector<HANDLE> watches_;
+    using HintFiles = std::map<std::filesystem::path, std::filesystem::file_time_type>;
+    HintFiles hint_files_;
+    struct Hint { std::string original, digest; double bytes; };
+
+    // Match Android's relocationSample, including overlapping blocks for short files.
+    static bool matches_sample(const std::filesystem::path& file, const Hint& hint) {
+        std::ifstream in(file, std::ios::binary | std::ios::ate);
+        const auto size = static_cast<long long>(in.tellg());
+        if (size <= 0 || static_cast<double>(size) != hint.bytes) return false;
+        std::vector<BYTE> bytes(3 * 8192);
+        long long position = 0;
+        DWORD used = 0;
+        for (auto start : {0LL, (size - 8192) / 2, size - 8192}) {
+            position = std::max(position, start);
+            const auto end = std::min(size, start + 8192);
+            if (end <= position) continue;
+            in.seekg(position);
+            if (!in.read(reinterpret_cast<char*>(bytes.data() + used), end - position)) return false;
+            used += static_cast<DWORD>(end - position);
+            position = end;
+        }
+        BYTE hash[32];
+        DWORD count = sizeof(hash);
+        if (!CryptHashCertificate2(L"SHA256", 0, nullptr, bytes.data(), used, hash, &count) || count != 32) return false;
+        constexpr char digits[] = "0123456789abcdef";
+        std::string digest;
+        for (BYTE b : hash) { digest += digits[b >> 4]; digest += digits[b & 15]; }
+        return digest == hint.digest;
+    }
+
+    static std::map<std::string, Hint> incoming(const HintFiles& files) {
+        namespace fs = std::filesystem;
+        std::map<std::string, Hint> result;
+        std::map<std::string, std::set<std::string>> targets;
+        for (const auto& [file, stamp] : files) {
+            Weights rows;
+            try {
+                if (fs::file_size(file) > 8000000) continue;
+                rows.load(file);
+            } catch (const std::exception&) { continue; }
+            for (const auto& [row, size] : rows.entries()) {
+                auto split = row.find('|'), tail = row.rfind('|');
+                if (split == tail || row.size() - tail != 65 || row.find_first_of("\\:") != std::string::npos) continue;
+                auto absolute = [&](const std::string& relative) {
+                    auto path = fs::u8path(relative);
+                    if (path.empty() || path.has_root_path() || path.lexically_normal() != path ||
+                        *path.begin() == L"..") return std::string{};
+                    return (file.parent_path() / path).make_preferred().u8string();
+                };
+                auto path = absolute(row.substr(0, split));
+                Hint hint{absolute(row.substr(split + 1, tail - split - 1)), row.substr(tail + 1), size};
+                if (path.empty() || hint.original.empty() || path == hint.original) continue;
+                targets[hint.original].insert(path);
+                auto [it, added] = result.emplace(path, hint);
+                if (!added && (it->second.original != hint.original || it->second.digest != hint.digest ||
+                               it->second.bytes != size)) it->second.digest.clear();
+            }
+        }
+        for (auto& [path, hint] : result)
+            if (targets[hint.original].size() != 1) hint.digest.clear();
+        return result;
+    }
     std::vector<std::filesystem::path> indexed_roots_;
     std::map<std::string, std::vector<std::string>> inventory_;
 public:
@@ -98,8 +162,16 @@ public:
             if (GetLastError() != ERROR_NO_MORE_FILES)
                 throw std::runtime_error("Unable to list track identities in " + directory.u8string());
         }
-        // Journal publication also triggers file-name notifications.
-        if (roots == indexed_roots_ && inventory_ == current) return;
+        // A move snapshot can arrive after the last audio file.
+        HintFiles snapshots;
+        for (const auto& root : roots) for (const auto& entry : fs::directory_iterator(root)) {
+            const auto name = entry.path().filename().u8string();
+            if (name.find("IgnorantShuffle.moves.") != 0 || entry.path().extension() != ".tsv" ||
+                name == "IgnorantShuffle.moves." + origin + ".tsv" || entry.is_symlink() || !entry.is_regular_file()) continue;
+            snapshots.emplace(entry.path(), entry.last_write_time());
+        }
+        if (roots == indexed_roots_ && inventory_ == current && snapshots == hint_files_) return;
+        const auto hints = incoming(snapshots);
         Weights saved, next;
         saved.load(cache);
         // Volume + file index survives moves. Creation time guards against ID
@@ -107,7 +179,7 @@ public:
         std::map<std::string, std::vector<std::string>> old, old_signatures;
         std::set<std::wstring, Less> reserved;
         std::map<std::wstring, std::pair<std::string, std::string>, Less> locations;
-        std::map<std::string, std::string> last_path, saved_rows;
+        std::map<std::string, std::string> last_path, saved_rows, old_ids, old_sizes;
         auto configured = [&](const fs::path& path) {
             for (const auto& root : roots) {
                 auto relative = path.lexically_relative(root);
@@ -134,6 +206,8 @@ public:
             if (!signature.empty() && !current.count(id)) old_signatures[signature].push_back(key);
             locations[fs::u8path(physical).wstring()] = {id, key};
             last_path[key] = physical;
+            old_ids[key] = id;
+            old_sizes[key] = signature.substr(0, signature.find(':'));
             reserved.insert(path.wstring());
         }
         decltype(aliases_) aliases;
@@ -147,12 +221,24 @@ public:
                 auto same = locations.find(physical);
                 auto& signature = signatures[path];
                 const auto candidates = old_signatures.find(signature);
-                if (paths.size() == 1 && previous.size() == 1) key = previous.front();
+                const auto remote = hints.find(path);
+                const auto can_restore = [&] {
+                    if (remote == hints.end() || paths.size() != 1 ||
+                        (!previous.empty() && (previous.size() != 1 || previous.front() != path))) return false;
+                    const auto& hint = remote->second;
+                    const auto source = old_ids.find(hint.original);
+                    return !hint.digest.empty() && source != old_ids.end() && !current.count(source->second) &&
+                        old_sizes.at(hint.original) == signature.substr(0, signature.find(':')) &&
+                        !fs::exists(fs::u8path(last_path.at(hint.original))) &&
+                        matches_sample(fs::u8path(path), hint);
+                };
+                if (can_restore()) key = remote->second.original;
+                else if (paths.size() == 1 && previous.size() == 1) key = previous.front();
                 else if (same != locations.end() &&
                          (same->second.first == id || !current.count(same->second.first))) {
                     // A tag editor can replace the file without changing its name.
                     key = same->second.second;
-                } else if (previous.empty() && paths.size() == 1 && same == locations.end() &&
+                } else if (remote == hints.end() && previous.empty() && paths.size() == 1 && same == locations.end() &&
                            candidates != old_signatures.end() && candidates->second.size() == 1 &&
                            counts[signature] == 1 && !fs::exists(fs::u8path(last_path.at(candidates->second.front())))) {
                     // Cross-volume copy/delete: require a unique filename, byte
@@ -193,6 +279,7 @@ public:
                 if (before.entries() != after.entries()) after.save(file);
             }
         }
+        hint_files_ = std::move(snapshots);
         indexed_roots_ = roots;
         inventory_ = std::move(current);
     }

@@ -164,6 +164,11 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         val unreadable = pending.count { checked[it.id]?.digest == null }
         val indexed = if (checked.isEmpty()) snapshot.files else snapshot.files.map { checked[it.id] ?: it }
         if (indexed != snapshot.files) store.save(snapshot.config, indexed)
+        var moveSyncPending = false
+        if (snapshot.checkCopies) for (root in snapshot.config.roots) {
+            try { publishMoveHints(root.uri, store.documents(Uri.parse(root.uri)), origin, indexed) }
+            catch (_: Exception) { moveSyncPending = true }
+        }
         val nextMatcher = LibraryMatcher(indexed, snapshot.config)
         val learned=snapshot.config.roots.associate { root ->
             root.uri to SavedAdjustments.read(store.documents(Uri.parse(root.uri)),origin)
@@ -173,6 +178,7 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         config = snapshot.config; files = indexed; values = snapshot.values
         matcher = nextMatcher; busy = false; error = null
         status = "${snapshot.note}; ${files.size} files; ${values.values.sumOf { it.size }} saved weights"
+        if (moveSyncPending) status += " · move sync pending; reload after restoring folder access"
         if (unreadable > 0) status += " · $unreadable files could not be compared"
         event(status); changed()
         pendingImport?.let { request ->

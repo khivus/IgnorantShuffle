@@ -31,6 +31,23 @@ internal fun relocationSample(size: Long, input: InputStream): String? {
 
 internal data class MoveHint(val root: String, val path: String, val original: String, val bytes: Long)
 
+// Include the sampled digest so Windows can verify a new copy even if the
+// provider changed its timestamp. Never publish absolute paths or tree URIs.
+internal fun publishMoveHints(root: String, docs: WeightDocuments, origin: String, files: List<LibraryFile>) {
+    val rows = buildMap {
+        for (file in files) {
+            if (file.root != root || file.storageRoot != root || file.path == file.storagePath ||
+                file.bytes == null || file.sample == null || '|' in file.path || '|' in file.storagePath ||
+                file.storagePath.matches(Regex(""".*\.ignorant-[0-9]+"""))) continue
+            val digest = Base64.getDecoder().decode(file.sample).joinToString("") { "%02x".format(it.toInt() and 255) }
+            put("${file.path}|${file.storagePath}|$digest", file.bytes.toDouble())
+        }
+    }
+    val own = DeviceValues.ownDocuments(docs, "moves", origin)
+    if (rows.isEmpty() && own.find(PortableWeights.FILENAME) == null) return
+    SharedWeightFile.edit(own) { it.clear(); it.putAll(rows) }
+}
+
 // Optional per-device snapshots. A torn or malformed snapshot cannot
 // invalidate the local index or prevent normal weight loading.
 internal fun readMoveHints(root: String, docs: WeightDocuments): List<MoveHint> {
@@ -40,7 +57,8 @@ internal fun readMoveHints(root: String, docs: WeightDocuments): List<MoveHint> 
             val text = docs.read(requireNotNull(docs.find(name)))
             PortableWeights.parse(text).map { (row, size) ->
                 val paths = row.split('|')
-                require(paths.size == 2 && paths.all(PortableWeights::relative) && size > 0 && size == size.toLong().toDouble())
+                require(paths.size in 2..3 && paths.take(2).all(PortableWeights::relative) &&
+                    (paths.size == 2 || paths[2].matches(Regex("[a-f0-9]{64}"))) && size > 0 && size == size.toLong().toDouble())
                 MoveHint(root, paths[0], paths[1], size.toLong())
             }
         } catch (_: Exception) { emptyList() }
