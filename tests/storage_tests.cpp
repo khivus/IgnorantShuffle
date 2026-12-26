@@ -39,40 +39,48 @@ int main() {
             write(original, "audio");
             write(music / "old" / "other.flac", "other");
             Relocations index;
-            index.scan(cache, {music, secondRoot});
+            index.scan(cache, {music, secondRoot}, "desktop");
             WeightStorage weights;
             weights.configure({music, secondRoot});
             weights.set_many({original.u8string()}, 0);
             fs::rename(music / "old", music / "new");
             auto moved = music / "new" / "song.flac";
-            index.scan(cache, {music, secondRoot});
+            index.scan(cache, {music, secondRoot}, "desktop");
             check(index.resolve(moved.u8string()) == original.u8string(), "Folder rename");
+            Weights hints;
+            hints.load(music / "IgnorantShuffle.moves.desktop.tsv");
+            check(hints.entries().at("new/song.flac|old/song.flac") == 5 && hints.entries().size() == 2,
+                "Publish root-relative moves and byte sizes for incoming sync");
             auto single = secondRoot / "single.flac";
             fs::rename(moved, single);
             fs::create_directories(original.parent_path());
             fs::copy_file(single, original);
             Relocations reopened;
-            reopened.scan(cache, {music, secondRoot});
+            reopened.scan(cache, {music, secondRoot}, "desktop");
             check(reopened.resolve(single.u8string()) == original.u8string(), "Single move after restart");
             check(weights.resolve(Weights{}, reopened.resolve(single.u8string())).weight == 0, "Exclusion survives move");
             check(reopened.resolve(original.u8string()) != original.u8string(), "Copy at old path is independent");
+            Weights updated;
+            updated.load(music / "IgnorantShuffle.moves.desktop.tsv");
+            check(updated.entries().size() == 1 && updated.entries().count("new/other.flac|old/other.flac"),
+                "No stale or cross-root move hints");
             auto source = music / "new" / "other.flac";
             auto copied = secondRoot / "other.flac";
             fs::copy_file(source, copied);
             fs::last_write_time(copied, fs::last_write_time(source));
             fs::remove(source);
-            reopened.scan(cache, {music, secondRoot});
+            reopened.scan(cache, {music, secondRoot}, "desktop");
             check(reopened.resolve(copied.u8string()) == (music / "old" / "other.flac").u8string(),
                 "Copy/delete move with a new file ID preserves the original key");
             auto one = music / "new" / "ambiguous.mp3";
             write(one, "unique");
-            reopened.scan(cache, {music, secondRoot});
+            reopened.scan(cache, {music, secondRoot}, "desktop");
             for (auto dir : {secondRoot, music}) {
                 fs::copy_file(one, dir / one.filename());
                 fs::last_write_time(dir / one.filename(), fs::last_write_time(one));
             }
             fs::remove(one);
-            reopened.scan(cache, {music, secondRoot});
+            reopened.scan(cache, {music, secondRoot}, "desktop");
             check(reopened.resolve((secondRoot / one.filename()).u8string()) != one.u8string(),
                 "Two possible destinations are ambiguous");
         }

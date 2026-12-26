@@ -217,7 +217,10 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
                 handler.post { status = "Indexing ${root.label}: $count audio files" }
             }
         }
-        val (next, indexed) = reconcileLocations(current, previous, scanned)
+        val hints = current.roots.flatMap { root ->
+            readMoveHints(root.uri, store.documents(Uri.parse(root.uri)))
+        }
+        val (next, indexed) = reconcileLocations(current, previous, scanned, hints)
         val weights = readRoots(next)
         if (current != next || previous != indexed) store.save(next, indexed)
         return Snapshot(next, indexed, weights, note, checkCopies = true)

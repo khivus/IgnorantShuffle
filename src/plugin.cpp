@@ -189,7 +189,7 @@ class Plugin final : public IAIMPPlugin, public IAIMPExtensionPlaybackQueue, pub
     }
     void scan_locations() {
         if (profile_dir_.empty()) return;
-        try { relocations_.scan(profile_dir_ / L"track-locations.tsv", storage_.roots()); }
+        try { relocations_.scan(profile_dir_ / L"track-locations.tsv", storage_.roots(), statistics_origin_); }
         catch (const std::exception& e) { log_.write("relocation.error", e.what()); }
     }
     std::vector<std::filesystem::path> music_folders_;

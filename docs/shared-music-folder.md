@@ -47,7 +47,15 @@ again. Update stale AIMP playlist entries so AIMP can open the new files.
   middle and end. **Reindex files** forces a fresh read. A provider that
   cannot supply the size or readable samples may prevent recognition.
 
-The index is private to each installation. Recognized tracks keep their
+When syncing a folder from Windows to Android, include
+`IgnorantShuffle.moves.<device-id>.tsv` alongside the music, weights and
+statistics. For moves within a root, Windows shares the current and original
+relative paths and file size. This helps when Android sees both locations
+during sync. Android verifies the stored fingerprint and waits for the old
+file to disappear. If the move record arrives late, Android checks again
+on the next refresh. Let sync finish before playing or linking the new copy.
+
+The full index stays private to each installation. Recognized tracks keep their
 original root and relative key in exports, weight edits, adjustments and
 listening records. This keeps earlier plays and new plays together without
 rewriting other devices' records. Android file links follow that same key.

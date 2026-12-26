@@ -37,7 +37,8 @@ public:
         auto found = aliases_.find(std::filesystem::u8path(path).lexically_normal().wstring());
         return found == aliases_.end() ? path : found->second;
     }
-    void scan(const std::filesystem::path& cache, const std::vector<std::filesystem::path>& roots) {
+    void scan(const std::filesystem::path& cache, const std::vector<std::filesystem::path>& roots,
+              const std::string& origin = {}) {
         namespace fs = std::filesystem;
         close();
         if (roots.empty()) { aliases_.clear(); inventory_.clear(); indexed_roots_.clear(); return; }
@@ -137,6 +138,7 @@ public:
         }
         decltype(aliases_) aliases;
         std::set<std::string> claimed;
+        std::map<fs::path, Weights> moves;
         for (const auto& [id, paths] : current) {
             const auto& previous = old[id];
             for (const auto& path : paths) {
@@ -159,7 +161,19 @@ public:
                 } else if (reserved.count(physical)) key += ".ignorant-" + id;
                 claimed.insert(key);
                 next.set(id + "|" + key + "|" + path + "|" + signature, 0);
-                if (key != path) aliases.emplace(physical, key);
+                if (key == path) continue;
+                aliases.emplace(physical, key);
+                // A receiving device may see both paths before the source
+                // deletion arrives. Only publish mappings within one root.
+                if (origin.empty() || signature.empty() || !audio.count(fs::u8path(key).extension().wstring())) continue;
+                for (const auto& root : roots) {
+                    const auto from = fs::u8path(key).lexically_relative(root);
+                    const auto to = fs::u8path(path).lexically_relative(root);
+                    if (from.empty() || to.empty() || *from.begin() == L".." || *to.begin() == L"..") continue;
+                    moves[root].set(to.generic_u8string() + "|" + from.generic_u8string(),
+                                    std::stod(signature.substr(0, signature.find(':'))));
+                    break;
+                }
             }
         }
         for (const auto& [id, keys] : old)
@@ -167,6 +181,18 @@ public:
                 if (!claimed.count(key)) next.set(saved_rows.at(key), 0);
         if (next.entries() != saved.entries()) next.save(cache);
         aliases_ = std::move(aliases);
+        if (!origin.empty()) {
+            if (origin.size() > 128 || origin.find_first_not_of(
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != std::string::npos)
+                throw std::invalid_argument("Invalid relocation device ID");
+            for (const auto& root : roots) {
+                const auto file = root / ("IgnorantShuffle.moves." + origin + ".tsv");
+                Weights before;
+                before.load(file);
+                const auto& after = moves[root];
+                if (before.entries() != after.entries()) after.save(file);
+            }
+        }
         indexed_roots_ = roots;
         inventory_ = std::move(current);
     }

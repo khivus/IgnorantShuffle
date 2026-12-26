@@ -29,7 +29,26 @@ internal fun relocationSample(size: Long, input: InputStream): String? {
     return Base64.getEncoder().encodeToString(digest.digest())
 }
 
-internal fun reconcileLocations(config: FolderConfig, previous: List<LibraryFile>, scanned: List<LibraryFile>):
+internal data class MoveHint(val root: String, val path: String, val original: String, val bytes: Long)
+
+// Optional per-device snapshots. A torn or malformed snapshot cannot
+// invalidate the local index or prevent normal weight loading.
+internal fun readMoveHints(root: String, docs: WeightDocuments): List<MoveHint> {
+    val pattern = Regex("""IgnorantShuffle\.moves\.[A-Za-z0-9-]{1,128}\.tsv""")
+    return docs.names().filter(pattern::matches).flatMap { name ->
+        try {
+            val text = docs.read(requireNotNull(docs.find(name)))
+            PortableWeights.parse(text).map { (row, size) ->
+                val paths = row.split('|')
+                require(paths.size == 2 && paths.all(PortableWeights::relative) && size > 0 && size == size.toLong().toDouble())
+                MoveHint(root, paths[0], paths[1], size.toLong())
+            }
+        } catch (_: Exception) { emptyList() }
+    }
+}
+
+internal fun reconcileLocations(config: FolderConfig, previous: List<LibraryFile>, scanned: List<LibraryFile>,
+    hints: List<MoveHint> = emptyList()):
     Pair<FolderConfig, List<LibraryFile>> {
     val roots = config.roots.mapTo(hashSetOf()) { it.uri }
     val known = (previous + config.missing).filter { it.storageRoot in roots }
@@ -46,7 +65,37 @@ internal fun reconcileLocations(config: FolderConfig, previous: List<LibraryFile
         val from = old[key]?.singleOrNull() ?: return@mapNotNull null
         if (counts[key] != 1) return@mapNotNull null
         (file.root to file.path) to from
-    }.toMap()
+    }.toMap(mutableMapOf())
+    // Creation first can leave two cached rows for one fingerprint, even
+    // across restarts. Require independent evidence from the Windows index
+    // before retiring the provisional destination. A live copy stays separate.
+    val superseded = hashSetOf<String>()
+    if (hints.isNotEmpty()) {
+        val present = scanned.associateBy { it.root to it.path }
+        val identities = known.associateBy { it.storageRoot to it.storagePath }
+        val linked = config.links.values.toHashSet()
+        val unique = hints.distinct()
+        val sources = unique.groupingBy { it.root to it.original }.eachCount()
+        val targets = unique.groupingBy { it.root to it.path }.eachCount()
+        for (hint in unique) {
+            val source = hint.root to hint.original
+            val target = hint.root to hint.path
+            if (sources[source] != 1 || targets[target] != 1 || target in moves) continue
+            val before = identities[source] ?: continue
+            val after = present[target] ?: continue
+            val key = signature(after) ?: continue
+            if (after.bytes != hint.bytes || signature(before) != key || counts[key] != 1 ||
+                (before.root to before.path) in present) continue
+            val provisional = byLocation[target]
+            if (provisional != null) {
+                if (provisional.storageRoot != hint.root || provisional.storagePath != hint.path ||
+                    provisional.id in config.groups || provisional.id in linked ||
+                    signature(provisional) != key) continue
+                superseded.add(provisional.id)
+            }
+            moves[target] = before
+        }
+    }
     val matched = moves.values.mapTo(hashSetOf()) { it.id }
     val files = scanned.map { file ->
         val same = byLocation[file.root to file.path]
@@ -66,6 +115,6 @@ internal fun reconcileLocations(config: FolderConfig, previous: List<LibraryFile
         } else file
     }
     // A synchronizer may report deletion and creation in separate scans.
-    val missing = known.filter { it.id !in claimed && it.sample != null }
+    val missing = known.filter { it.id !in claimed && it.id !in superseded && it.sample != null }
     return config.copy(missing = missing) to files
 }

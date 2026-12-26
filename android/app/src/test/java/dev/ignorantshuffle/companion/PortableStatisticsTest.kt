@@ -72,6 +72,42 @@ class PortableStatisticsTest {
         assertNotEquals(file.id, reused.first().id)
     }
 
+    @Test fun syncedMoveHintsRequireMatchingSamplesAndRespectIndependentCopies() {
+        val root = "library"
+        val config = FolderConfig(listOf(MusicRoot(root, "Library")))
+        val old = LibraryFile("old/song.wav", "old", "Title", "", root, 123, sample = "abc")
+        val dest = old.copy(path = "new/song.wav", uri = "new")
+        val both = listOf(old, dest)
+        val docs = Documents()
+        docs.files["IgnorantShuffle.moves.win.tsv"] = "123\tnew/song.wav|old/song.wav\n"
+        docs.files["IgnorantShuffle.moves.broken.tsv"] = "123\t../outside|old/song.wav\n"
+        val hints = readMoveHints(root, docs)
+        val hint = hints.single()
+        fun resolved(current: FolderConfig = config, records: List<MoveHint> = hints, file: LibraryFile = dest) =
+            reconcileLocations(current, both, listOf(file), records).second.single().id
+        assertEquals(old.id, resolved())
+        assertEquals(dest.id, resolved(records = emptyList()))
+        assertEquals(dest.id, resolved(records = hints + hint.copy(original = "other.wav")))
+        assertEquals(dest.id, resolved(records = listOf(hint.copy(bytes = 999))))
+        assertEquals(dest.id, resolved(file = dest.copy(sample = "xyz")))
+        assertEquals(dest.id, resolved(config.copy(groups = mapOf(dest.id to ""))))
+        assertEquals(dest.id, resolved(config.copy(links = mapOf("manual" to dest.id))))
+        assertEquals(both, reconcileLocations(config, both, both, hints).second)
+    }
+
+    @Test fun folderMoveWithMixedSyncOrderingPreservesEveryOriginalIdentity() {
+        val config = FolderConfig(listOf(MusicRoot("root", "Music")))
+        val old = List(1000) { LibraryFile("old/$it.wav", "before$it", "Song", "", "root", 80000, sample = "sample$it") }
+        val moved = old.mapIndexed { i, file -> file.copy(path = "moved/$i.wav", uri = "after$i") }
+        val partial = old.take(500) + moved.take(750)
+        val (during, indexed) = reconcileLocations(config, old, partial)
+        val hints = moved.mapIndexed { i, file -> MoveHint("root", file.path, old[i].path, 80000) }
+        val (after, final) = reconcileLocations(during, indexed, moved, hints)
+        assertEquals(old.map { it.id }, final.map { it.id })
+        assertTrue(after.missing.isEmpty())
+        assertEquals(final, reconcileLocations(after, final, moved).second)
+    }
+
     @Test fun cppGoldenFileAndUnicodeRoundTrip() {
         val text=requireNotNull(javaClass.classLoader?.getResource("portable-statistics.tsv")).readText(Charsets.UTF_8)
         val ledger=PortableStatistics.parse(text)
