@@ -42,7 +42,9 @@ again. Update stale AIMP playlist entries so AIMP can open the new files.
   file or folder name changes. It follows the file ID on the same volume.
   For a copy followed by deletion, the old file must be gone and the filename,
   size and exact modification time must uniquely match.
-- Android checks at startup, on return to the app and when reloading weights.
+- Android checks at startup and when reloading weights. On return to the app,
+  it checks in the background if at least a minute has passed since the last
+  check. Use **Reload weights** to pick up synced changes immediately.
   It matches size and a SHA-256 fingerprint of samples from the beginning,
   middle and end. **Reindex files** forces a fresh read. A provider that
   cannot supply the size or readable samples may prevent recognition.

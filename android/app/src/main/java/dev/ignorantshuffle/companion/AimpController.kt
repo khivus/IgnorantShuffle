@@ -943,7 +943,7 @@ class AimpController(private val context: Context) {
     fun chooseMusicFolder(uri: Uri) = guarded { folder.select(uri) }
     fun reloadSharedWeights() {
         if (scanning) return
-        folder.reload()
+        folder.onForeground()
         loadSharedSettings()
     }
     fun linkFile(track: Track, path: String?) { folder.link(track, path) }

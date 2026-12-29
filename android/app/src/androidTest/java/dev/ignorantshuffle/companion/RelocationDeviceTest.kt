@@ -9,6 +9,8 @@ import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.test.InstrumentationTestCase
 import java.io.File
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
 class RelocationDeviceTest : InstrumentationTestCase() {
     // A real file-backed tree with path-based document IDs. No device storage permission needed.
@@ -48,6 +50,40 @@ class RelocationDeviceTest : InstrumentationTestCase() {
         override fun write(id: String, text: String) = File(root, id).writeText(text)
         override fun rename(id: String, name: String) = name.also { check(File(root, id).renameTo(File(root, it))) }
         override fun delete(id: String) { check(File(root, id).delete()) }
+    }
+
+    fun testForegroundKeepsWeightsAvailableDuringSync() {
+        if (android.os.Build.VERSION.SDK_INT < 29) return
+        val dir = File(instrumentation.targetContext.filesDir, "foreground-sync")
+        dir.deleteRecursively()
+        val music = File(dir, "Music").apply { mkdirs() }
+        val context = contextFor(dir, music)
+        val root = DocumentsContract.buildTreeDocumentUri("dev.ignorantshuffle.test", "library").toString()
+        MusicFolderStore(context).save(FolderConfig(listOf(MusicRoot(root, "Music"))), emptyList())
+        File(music, "Track.wav").writeBytes(ByteArray(100000) { it.toByte() })
+        val weights = File(music, PortableWeights.FILENAME)
+        weights.writeText(PortableWeights.write(mapOf("Track.wav" to 3.0)))
+        val changes = LinkedBlockingQueue<String>()
+        lateinit var folder: FolderWeightsController
+        instrumentation.runOnMainSync {
+            folder = FolderWeightsController(context, {}) {
+                changes.add(if (folder.blocked) folder.status else folder.values[root]?.get("Track.wav").toString())
+            }
+        }
+        assertEquals("3.0", changes.poll(15, TimeUnit.SECONDS))
+        weights.writeText(PortableWeights.write(mapOf("Track.wav" to 0.0)))
+        instrumentation.runOnMainSync {
+            repeat(5) { folder.onForeground() }
+            assertFalse(folder.blocked)
+            assertEquals(3.0, folder.values[root]?.get("Track.wav"))
+        }
+        assertNull(changes.poll(500, TimeUnit.MILLISECONDS))
+        instrumentation.runOnMainSync {
+            repeat(3) { folder.onForeground(Long.MAX_VALUE) }
+            assertFalse(folder.blocked)
+        }
+        assertEquals("0.0", changes.poll(15, TimeUnit.SECONDS))
+        dir.deleteRecursively()
     }
 
     fun testAndroidFolderRename() = simulate("reverse")

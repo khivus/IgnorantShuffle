@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +30,11 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
     val blocked get() = busy || error != null
     private data class ImportRequest(val root: String?, val text: String)
     private var pendingImport: ImportRequest? = null
+    private var checkingFolders = false
+    private var nextFolderCheck = 0L
+    private fun deferFolderCheck() {
+        nextFolderCheck = SystemClock.elapsedRealtime() + 60_000L
+    }
     private data class Snapshot(val config: FolderConfig, val files: List<LibraryFile>,
         val values: Map<String, Map<String, Double>>, val note: String, val checkCopies: Boolean = false)
 
@@ -147,6 +153,9 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
             } catch(e: Exception) { failed("Save smart adjustment",e) }
         }
     }
+    private fun readAdjustments(current: FolderConfig) = current.roots.associate { root ->
+        root.uri to SavedAdjustments.read(store.documents(Uri.parse(root.uri)), origin)
+    }
     private fun complete(snapshot: Snapshot) {
         val automatic = identification.getString("mode", null) == IdentificationMode.AUTOMATIC.name
         // Revalidate previously confirmed copies on reindex even after leaving Automatic mode.
@@ -170,10 +179,9 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
             catch (_: Exception) { moveSyncPending = true }
         }
         val nextMatcher = LibraryMatcher(indexed, snapshot.config)
-        val learned=snapshot.config.roots.associate { root ->
-            root.uri to SavedAdjustments.read(store.documents(Uri.parse(root.uri)),origin)
-        }
+        val learned = readAdjustments(snapshot.config)
         handler.post {
+        if (snapshot.checkCopies) deferFolderCheck()
         adjustments=learned
         config = snapshot.config; files = indexed; values = snapshot.values
         matcher = nextMatcher; busy = false; error = null
@@ -187,13 +195,14 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
             catch (e: Exception) { failed("Import weights", e) }
         }
     } }
-    private fun failed(label: String, exception: Exception) { handler.post {
+    private fun failed(label: String, exception: Exception) { handler.post { reportFailure(label, exception) } }
+    private fun reportFailure(label: String, exception: Throwable) {
         if (pendingImport != null) event("Pending import was not applied because music-folder loading failed")
         pendingImport = null
         busy = false; error = "$label failed: ${exception.message}"
         status = "Weights preserved. Restore folder access or fix the weights file, then reload."
         event("FOLDER ERROR: $exception"); changed()
-    } }
+    }
     private fun launch(label: String, action: () -> Snapshot) {
         if (busy) { event("Music-folder operation already in progress; skipped: $label"); return }
         busy = true; error = null; status = label; changed()
@@ -217,10 +226,11 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         store.save(updated, relocated)
         Snapshot(updated, relocated, values + (root.uri to weights), "Music folder added", checkCopies = true)
     }
-    private fun refresh(current: FolderConfig, previous: List<LibraryFile>, rescan: Boolean, note: String): Snapshot {
+    private fun readSnapshot(current: FolderConfig, previous: List<LibraryFile>, rescan: Boolean, note: String,
+        showProgress: Boolean): Snapshot {
         val scanned = current.roots.flatMap { root ->
             store.scan(Uri.parse(root.uri), if (rescan) emptyList() else previous) { count ->
-                handler.post { status = "Indexing ${root.label}: $count audio files" }
+                if (showProgress) handler.post { status = "Indexing ${root.label}: $count audio files" }
             }
         }
         val hints = current.roots.flatMap { root ->
@@ -228,8 +238,53 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
         }
         val (next, indexed) = reconcileLocations(current, previous, scanned, hints)
         val weights = readRoots(next)
-        if (current != next || previous != indexed) store.save(next, indexed)
         return Snapshot(next, indexed, weights, note, checkCopies = true)
+    }
+    private fun refresh(current: FolderConfig, previous: List<LibraryFile>, rescan: Boolean, note: String): Snapshot {
+        val snapshot = readSnapshot(current, previous, rescan, note, showProgress = true)
+        if (current != snapshot.config || previous != snapshot.files) store.save(snapshot.config, snapshot.files)
+        return snapshot
+    }
+
+    fun onForeground(now: Long = SystemClock.elapsedRealtime()) {
+        if (busy || checkingFolders || !active) return
+        if (error != null) return reload()
+        if (now < nextFolderCheck) return
+
+        // Keep the current roll and end timer live while checking for synced changes.
+        val current = config
+        val previous = files
+        checkingFolders = true
+        worker.execute {
+            val result = runCatching {
+                val snapshot = readSnapshot(current, previous, false, "Weights reloaded", showProgress = false)
+                snapshot to readAdjustments(current)
+            }
+            handler.post {
+                checkingFolders = false
+                // A user operation or a newly learned link takes precedence over this scan.
+                if (busy || config !== current || files !== previous) return@post
+                val (snapshot, learned) = result.getOrElse {
+                    reportFailure("Check music folders", it)
+                    return@post
+                }
+                if (snapshot.config != current || snapshot.files != previous) {
+                    launch("Updating music folders") {
+                        store.save(snapshot.config, snapshot.files)
+                        snapshot
+                    }
+                    return@post
+                }
+                deferFolderCheck()
+                if (values != snapshot.values || adjustments != learned) {
+                    values = snapshot.values
+                    adjustments = learned
+                    status = "Synced weights updated; ${files.size} files; ${values.values.sumOf { it.size }} saved weights"
+                    event(status)
+                    changed()
+                }
+            }
+        }
     }
     fun reload(rescan: Boolean = false) {
         // onResume can run before the initial load posts its result to the main
@@ -301,8 +356,7 @@ class FolderWeightsController(context: Context, private val event: (String) -> U
     }
     fun import(text: String) {
         PortableWeights.parse(text)
-        // Returning from the file picker can trigger onResume's reload before
-        // its input stream has been read. Keep the requested import and target.
+        // Keep the requested import and target during a folder operation.
         if (busy) {
             check(pendingImport == null) { "A weights import is already waiting for music-folder loading" }
             pendingImport = ImportRequest(config.root, text)
