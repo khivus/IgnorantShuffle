@@ -1,6 +1,4 @@
-## What's new
+## Fixes
 
-- Rename an album folder or move a single song without losing its play history, weight or learned adjustments.
-- Move music on Windows or Android and keep the same listening history when the other device syncs.
-
-Upgrade both devices and let them index the original files before moving music. Include `IgnorantShuffle.moves.*.tsv` in your folder sync and let sync finish before playing the moved songs.
+- Returning to IgnorantShuffle on Android keeps automatic shuffle and the next track available while the app checks for synced changes.
+- Quick switches between apps reuse loaded weights. The app checks folders in the background at most once a minute. Use **Reload weights** to check immediately.

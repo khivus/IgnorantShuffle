@@ -5,9 +5,9 @@ belongs to its component; it does not need to match either of the others.
 
 | Component | Single version source | Current development version | Release tag |
 | --- | --- | --- | --- |
-| Combined release | [release.properties](../versions/release.properties) | 0.30.0 | `v0.30.0` |
+| Combined release | [release.properties](../versions/release.properties) | 0.30.1 | `v0.30.1` |
 | Windows AIMP plugin | [windows.properties](../versions/windows.properties) | 0.24.0 | Included in the same stable bundle |
-| Android companion | [android.properties](../versions/android.properties) | 0.21.0, code 27 | Included in the same stable bundle |
+| Android companion | [android.properties](../versions/android.properties) | 0.21.1, code 28 | Included in the same stable bundle |
 | Shared C++ selection core | [core.properties](../versions/core.properties) | 0.3.2 | Included in the same stable bundle |
 
 These are source/build versions, not a statement that a release has been published.

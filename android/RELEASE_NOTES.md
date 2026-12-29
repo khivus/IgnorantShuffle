@@ -1,4 +1,4 @@
-# IgnorantShuffle Android v0.21.0
+# IgnorantShuffle Android v0.21.1
 
-- Keep file links and listening history when songs move locally or sync from Windows.
-- Sync move records alongside weights and statistics.
+- Returning to IgnorantShuffle on Android keeps automatic shuffle and the next track available while the app checks for synced changes.
+- Quick switches between apps reuse loaded weights. The app checks folders in the background at most once a minute. Use **Reload weights** to check immediately.
